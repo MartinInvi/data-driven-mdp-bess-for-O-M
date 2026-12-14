@@ -31,4 +31,10 @@ Download the raw datasets from the sources below and place them in the correspon
 
 For electricity demand, download `edificio_A_pro_power_2019.csv`, `edificio_B_pro_power_2019.csv`, and `edificio_C_pro_power_2019.csv`.
 
+For the Imperial dataset, download only the following three files and place them in `Data/Raw/Degradation/IMPERIAL/`:
+
+- `Expt 3 - Cathode Degradation and Li-Plating.zip`
+- `Expt 5 - Standard Cycle Aging (Control).zip`
+- `experiment_metadata.xlsx`
+
 Please follow the licensing and citation requirements provided by each dataset's authors.
