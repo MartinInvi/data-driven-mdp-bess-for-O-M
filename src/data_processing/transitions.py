@@ -1,14 +1,22 @@
-"""Weighted transition histograms for the ISU base observations."""
+"""Weighted transition histograms for the ISU base cells (natural count of weekly observations).
+
+Each cell is run as the BESS would use it: from new to D_MAX, one cycle per day of depth DoD
+on the capacity left, so a day adds DoD x (1 - d) equivalent full cycles (EFC) and the damage
+is read on the cell's measured curve against EFC. Every period of that series is one
+observation for build_transitions, all with the same weight.
+"""
 
 from pathlib import Path
+from zipfile import ZipFile
 import json
+import re
 
 import numpy as np
 import pandas as pd
 
 
 ROOT = Path(__file__).resolve().parents[2]
-INPUT_FILE = ROOT / "Data/Processed/ISU/base/increments.csv"
+ISU_FOLDER = ROOT / "Data/Raw/Degradation/ISU"  # RPT_json.zip and Cycling_json.zip
 OUTPUT_FOLDER = ROOT / "Output/Precomputed/isu_base"
 FIGURES_FOLDER = ROOT / "Output/Figures/ISU/base/Transitions"
 N_STATES = 100
@@ -17,6 +25,116 @@ PERIOD_DAYS = 7
 ACTIONS = np.array([0.0, 0.25, 0.45, 0.65, 1.0])
 GROUPS = {0.25: (1, 6, 18), 0.45: (2, 7, 10),
           0.65: (3, 8, 19), 1.0: (16, 9, 11)}
+RPT_REFERENCE = 1  # damage and EFC are measured from the second RPT
+
+
+def timestamp(text):
+    """Seconds since 1970; NaN for an empty entry."""
+    if not isinstance(text, str) or text == "[]":
+        return np.nan
+    try:
+        return float(np.datetime64(text.replace(" ", "T"), "s").astype("int64"))
+    except ValueError:
+        return np.nan
+
+
+def members(archive):
+    """One JSON file per cell; version 2.0 replaces 1.0 (later in sorted order)."""
+    return {Path(m).stem: m for m in sorted(archive.namelist())
+            if m.endswith(".json") and re.fullmatch(r"G\d+C\d+", Path(m).stem)}
+
+
+def fields(archive, member, names):
+    """Only the requested fields of a doubly encoded JSON (the voltage curves are large)."""
+    text = json.loads(archive.read(member))
+    decoder = json.JSONDecoder()
+    return {n: decoder.raw_decode(text, re.search(f'"{re.escape(n)}"\\s*:\\s*', text).end())[0]
+            for n in names}
+
+
+def monotone(y):
+    """Nondecreasing least-squares fit (pool adjacent violators), anchored at 0 in the first point.
+
+    Apparent recoveries are averaged with their neighbours instead of being discarded.
+    """
+    blocks = []  # [weighted sum, weight, points]
+    for i, value in enumerate(y):
+        weight = 1e12 if i == 0 else 1.0
+        blocks.append([value * weight, weight, 1])
+        while len(blocks) > 1 and blocks[-2][0] / blocks[-2][1] > blocks[-1][0] / blocks[-1][1]:
+            total, weight, points = blocks.pop()
+            blocks[-1][0] += total
+            blocks[-1][1] += weight
+            blocks[-1][2] += points
+    fit = np.concatenate([np.full(points, total / weight) for total, weight, points in blocks])
+    fit[0] = 0.0
+    return np.maximum(fit, 0.0)
+
+
+def efc_curve(rpt, cycling):
+    """(EFC, damage) from the reference RPT to the first RPT with damage >= D_MAX, or None.
+
+    EFC = capacity discharged in cycling since the reference RPT over its C/5 capacity.
+    """
+    q, times, k = rpt["capacity_discharge_C_5"], rpt["start_stop_time"], RPT_REFERENCE
+    if k >= len(q) or isinstance(q[k], list) or not np.isfinite(timestamp(times["stop"][k])):
+        return None
+    q_ref = float(q[k])
+    pairs = np.array(sorted((timestamp(t), float(x)) for t, x in
+                            zip(cycling["time_series_discharge"]["stop"], cycling["capacity_discharge"])
+                            if not isinstance(x, list) and np.isfinite(timestamp(t)) and float(x) >= 0))
+    after = pairs[:, 0] > timestamp(times["stop"][k])  # cycles that end after the reference RPT
+    end, total = pairs[after, 0], np.concatenate(([0.0], np.cumsum(pairs[after, 1])))
+    efc, damage = [], []
+    for i in range(k, len(q)):
+        t = timestamp(times["start"][i])
+        if isinstance(q[i], list) or not np.isfinite(t):
+            continue
+        e = total[np.searchsorted(end, t)] / q_ref
+        if efc and e <= efc[-1] + 1e-10:
+            continue  # no cycling since the previous RPT
+        efc.append(e)
+        damage.append(1 - float(q[i]) / q_ref)
+        if len(damage) >= 2 and damage[-1] >= D_MAX - 1e-10:
+            break
+    if len(efc) < 2 or damage[-1] < D_MAX - 1e-10:
+        return None
+    damage[0] = 0.0
+    return np.array(efc) - efc[0], monotone(damage)
+
+
+def load_curves(folder=ISU_FOLDER):
+    """[(cell, group, dod, efc, damage)] for the cells of GROUPS that reach D_MAX."""
+    curves = []
+    with ZipFile(folder / "RPT_json.zip") as zip_rpt, ZipFile(folder / "Cycling_json.zip") as zip_cycling:
+        rpt_files, cycling_files = members(zip_rpt), members(zip_cycling)
+        for dod, groups in GROUPS.items():
+            for group in groups:
+                for cell in sorted(c for c in rpt_files.keys() & cycling_files.keys()
+                                   if int(c[1:c.index("C")]) == group):
+                    curve = efc_curve(
+                        fields(zip_rpt, rpt_files[cell], ("capacity_discharge_C_5", "start_stop_time")),
+                        fields(zip_cycling, cycling_files[cell], ("capacity_discharge", "time_series_discharge")))
+                    print(f"{cell}: {'ok' if curve else 'left out'}", flush=True)
+                    if curve:
+                        curves.append((cell, group, dod, *curve))
+    return curves
+
+
+def weekly_observations(curves, period_days=PERIOD_DAYS):
+    """One observation per period of BESS operation, from new until D_MAX, for every cell."""
+    rows = []
+    for cell, group, dod, efc, damage in curves:
+        u, d = 0.0, 0.0
+        while d < D_MAX:
+            start = d
+            for _ in range(period_days):
+                u += dod * (1 - d)
+                d = min(D_MAX, float(np.interp(u, efc, damage)))
+            rows.append({"cell": cell, "group": group, "dod_action": dod,
+                         "soh_from": 1 - start, "soh_to": 1 - d, "delta_soh": d - start,
+                         "elapsed_days": period_days})
+    return pd.DataFrame(rows)
 
 
 def node_weights(value, grid):
@@ -134,15 +252,21 @@ def save_transitions(result, folder, period_days=PERIOD_DAYS):
         "probability": result["P"][states, actions, destinations],
     })
     table.to_csv(folder / "transitions.csv", index=False)
-    settings = {"case": "isu_base", "input": str(INPUT_FILE.relative_to(ROOT)),
+    settings = {"case": "isu_base",
+                "input": str(ISU_FOLDER.relative_to(ROOT) / "{RPT_json.zip, Cycling_json.zip}"),
+                "rpt_reference": RPT_REFERENCE,
                 "n_states": len(result["grid"]), "d_max": D_MAX,
                 "actions": result["actions"].tolist(), "period_days": period_days,
                 "groups_by_nominal_dod": GROUPS,
                 "selected_observations": result["selected_observations"],
                 "tensor_axes": ["state", "action", "next_state"],
                 "projection": "linear source weights; apply each loss at the source node; linear destination weights",
-                "sample_weighting": "equal observations, split by interpolation weights",
-                "time_scaling": "linear loss scaling by cumulative test days, including RPT",
+                "sample_weighting": "one observation per period of each cell's series (natural count), "
+                                    "split by interpolation weights",
+                "time_scaling": "BESS operation: one cycle per day of depth DoD on the capacity left "
+                                "(DoD x (1 - d) EFC per day); damage read on each cell's curve against EFC",
+                "cell_curves": "monotone least-squares fit of the RPT damage; cells that never reach d_max "
+                               "are left out",
                 "outside_starting_damage_range": "excluded, not clipped",
                 "destination_above_d_max": "clipped to absorbing EOL node",
                 "missing_rows": "NaN; see valid mask and coverage.csv",
@@ -156,11 +280,11 @@ def main():
     else:
         from plots import plot_transition_views
 
-    increments = pd.read_csv(INPUT_FILE)
-    result = build_transitions(increments)
+    curves = load_curves()
+    result = build_transitions(weekly_observations(curves))
     save_transitions(result, OUTPUT_FOLDER)
     missing = int((result["coverage"]["status"] == "missing").sum())
-    print(f"ISU base: {result['selected_observations']} observations used")
+    print(f"ISU base: {len(curves)} cells, {result['selected_observations']} weekly observations used")
     print(f"Tensor shape (state, action, next state): {result['P'].shape}")
     print(f"Missing state-action rows: {missing}; stored as NaN, not filled")
     print(f"Saved {OUTPUT_FOLDER}")

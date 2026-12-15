@@ -1,6 +1,7 @@
 {
   "case": "isu_base",
-  "input": "Data\\Processed\\ISU\\base\\increments.csv",
+  "input": "Data\\Raw\\Degradation\\ISU\\{RPT_json.zip, Cycling_json.zip}",
+  "rpt_reference": 1,
   "n_states": 100,
   "d_max": 0.2,
   "actions": [
@@ -33,15 +34,16 @@
       11
     ]
   },
-  "selected_observations": 725,
+  "selected_observations": 12878,
   "tensor_axes": [
     "state",
     "action",
     "next_state"
   ],
   "projection": "linear source weights; apply each loss at the source node; linear destination weights",
-  "sample_weighting": "equal observations, split by interpolation weights",
-  "time_scaling": "linear loss scaling by cumulative test days, including RPT",
+  "sample_weighting": "one observation per period of each cell's series (natural count), split by interpolation weights",
+  "time_scaling": "BESS operation: one cycle per day of depth DoD on the capacity left (DoD x (1 - d) EFC per day); damage read on each cell's curve against EFC",
+  "cell_curves": "monotone least-squares fit of the RPT damage; cells that never reach d_max are left out",
   "outside_starting_damage_range": "excluded, not clipped",
   "destination_above_d_max": "clipped to absorbing EOL node",
   "missing_rows": "NaN; see valid mask and coverage.csv",
