@@ -1,9 +1,10 @@
-"""Weighted transition histograms for the ISU base cells (natural count of weekly observations).
+"""Weekly transition histograms from simulated cell trajectories.
 
 Each cell is run as the BESS would use it: from new to D_MAX, one cycle per day of depth DoD
 on the capacity left, so a day adds DoD x (1 - d) equivalent full cycles (EFC) and the damage
 is read on the cell's measured curve against EFC. Every period of that series is one
-observation for build_transitions, all with the same weight.
+observation for build_transitions, all with the same weight before source-node projection.
+The same projected daily paths are saved for the weekly reward calculation.
 """
 
 from pathlib import Path
@@ -122,18 +123,26 @@ def load_curves(folder=ISU_FOLDER):
 
 
 def weekly_observations(curves, period_days=PERIOD_DAYS):
-    """One observation per period of BESS operation, from new until D_MAX, for every cell."""
+    """One synthetic week and its daily damage path per period of each cell."""
+    if period_days <= 0:
+        raise ValueError("The period must contain at least one day")
     rows = []
     for cell, group, dod, efc, damage in curves:
+        if dod <= 0:
+            raise ValueError("Cell trajectories require a positive DoD")
         u, d = 0.0, 0.0
         while d < D_MAX:
             start = d
+            daily_damage = [d]
             for _ in range(period_days):
-                u += dod * (1 - d)
-                d = min(D_MAX, float(np.interp(u, efc, damage)))
+                if d < D_MAX:
+                    u += dod * (1 - d)
+                    d = min(D_MAX, float(np.interp(u, efc, damage)))
+                daily_damage.append(d)
             rows.append({"cell": cell, "group": group, "dod_action": dod,
                          "soh_from": 1 - start, "soh_to": 1 - d, "delta_soh": d - start,
-                         "elapsed_days": period_days})
+                         "elapsed_days": period_days,
+                         "daily_damage": tuple(daily_damage)})
     return pd.DataFrame(rows)
 
 
@@ -154,15 +163,15 @@ def node_weights(value, grid):
 
 
 def build_transitions(increments, n_states=N_STATES, period_days=PERIOD_DAYS):
-    """Project observed starting damage onto nodes and accumulate loss samples.
+    """Project synthetic weekly paths onto source and destination grid nodes.
 
     An observation contributes to both neighboring starting nodes. At each
     node, apply its individual loss and split the destination between neighbors.
     This preserves the loss mean (until EOL clipping) without backward moves.
 
-    Every observation has equal weight before interpolation: no averaging of
-    cells, no isotonic fit, and no filling of unsupported state-action rows.
-    Seven-day losses assume linear scaling from the observed test interval.
+    Every synthetic week has equal weight before source-node interpolation.
+    Projected paths use the same source weights as the transition histogram.
+    Unsupported state-action rows remain NaN.
     """
     if n_states < 2 or period_days <= 0:
         raise ValueError("At least two states and a positive period are required")
@@ -181,6 +190,8 @@ def build_transitions(increments, n_states=N_STATES, period_days=PERIOD_DAYS):
             (selected["delta_soh"] < 0).any() or
             (selected["elapsed_days"] <= 0).any()):
         raise ValueError("Invalid loss or time interval in the base observations")
+    if (selected["elapsed_days"] != period_days).any():
+        raise ValueError("Daily paths must have exactly period_days steps")
     if not np.allclose(selected["delta_soh"], selected["soh_from"] - selected["soh_to"]):
         raise ValueError("Observed SoH and loss are inconsistent")
     selected["damage"] = 1 - selected["soh_from"]
@@ -188,9 +199,22 @@ def build_transitions(increments, n_states=N_STATES, period_days=PERIOD_DAYS):
                             (selected["damage"] < D_MAX - 1e-12)].copy()
     if selected.empty:
         raise ValueError("No ISU base observations inside the operating damage range")
+    # Keep the original arithmetic for bit-for-bit compatibility with P.
     selected["loss"] = selected["delta_soh"] * period_days / selected["elapsed_days"]
 
+    sample_states = []
+    sample_actions = []
+    sample_weights = []
+    sample_paths = []
+
     for row in selected.itertuples(index=False):
+        daily_damage = np.asarray(row.daily_damage, dtype=float)
+        if (daily_damage.shape != (period_days + 1,) or
+                not np.all(np.isfinite(daily_damage)) or
+                np.any(np.diff(daily_damage) < -1e-10) or
+                not np.isclose(daily_damage[0], row.damage, atol=1e-10) or
+                not np.isclose(daily_damage[-1], 1 - row.soh_to, atol=1e-10)):
+            raise ValueError("Inconsistent daily damage path")
         action = int(np.flatnonzero(np.isclose(ACTIONS, row.action))[0])
         for state, source_weight in node_weights(row.damage, grid):
             if source_weight <= 0:
@@ -201,7 +225,23 @@ def build_transitions(increments, n_states=N_STATES, period_days=PERIOD_DAYS):
             for next_state, destination_weight in node_weights(destination, grid):
                 counts[state, action, next_state] += source_weight * destination_weight
 
+            # Shift this same path to the projected source node. Its last
+            # damage then agrees with the endpoint used in P, including EOL.
+            path = np.minimum(D_MAX, grid[state] + daily_damage - daily_damage[0])
+            sample_states.append(state)
+            sample_actions.append(action)
+            sample_weights.append(source_weight)
+            sample_paths.append(path)
+
     mass = counts.sum(axis=2)
+    sample_states = np.asarray(sample_states, dtype=int)
+    sample_actions = np.asarray(sample_actions, dtype=int)
+    sample_weights = np.asarray(sample_weights, dtype=float)
+    sample_paths = np.asarray(sample_paths, dtype=float)
+    recovered_mass = np.zeros_like(mass)
+    np.add.at(recovered_mass, (sample_states, sample_actions), sample_weights)
+    if not np.allclose(recovered_mass, mass, atol=1e-10):
+        raise AssertionError("Reward paths and transition counts use different weights")
     supported = mass > 0
     # NaN means no observations, not zero probability or a self-transition.
     probabilities = np.full_like(counts, np.nan)
@@ -231,7 +271,9 @@ def build_transitions(increments, n_states=N_STATES, period_days=PERIOD_DAYS):
     return {"P": probabilities, "counts": counts, "grid": grid,
             "actions": ACTIONS.copy(), "valid": valid,
             "empirical_support": supported, "coverage": pd.DataFrame(coverage),
-            "selected_observations": len(selected)}
+            "selected_observations": len(selected),
+            "sample_states": sample_states, "sample_actions": sample_actions,
+            "sample_weights": sample_weights, "sample_paths": sample_paths}
 
 
 def save_transitions(result, folder, period_days=PERIOD_DAYS):
@@ -241,6 +283,10 @@ def save_transitions(result, folder, period_days=PERIOD_DAYS):
                         counts=result["counts"], damage_grid=result["grid"],
                         actions=result["actions"], valid=result["valid"],
                         empirical_support=result["empirical_support"],
+                        sample_states=result["sample_states"],
+                        sample_actions=result["sample_actions"],
+                        sample_weights=result["sample_weights"],
+                        sample_paths=result["sample_paths"],
                         period_days=period_days)
     result["coverage"].to_csv(folder / "coverage.csv", index=False)
     states, actions, destinations = np.where(np.nan_to_num(result["P"], nan=0) > 0)
@@ -263,6 +309,8 @@ def save_transitions(result, folder, period_days=PERIOD_DAYS):
                 "projection": "linear source weights; apply each loss at the source node; linear destination weights",
                 "sample_weighting": "one observation per period of each cell's series (natural count), "
                                     "split by interpolation weights",
+                "reward_paths": "sample_paths have period_days + 1 damage values, shifted to the "
+                                "sample_states source node; sample_weights equal source projection weights",
                 "time_scaling": "BESS operation: one cycle per day of depth DoD on the capacity left "
                                 "(DoD x (1 - d) EFC per day); damage read on each cell's curve against EFC",
                 "cell_curves": "monotone least-squares fit of the RPT damage; cells that never reach d_max "
@@ -276,9 +324,9 @@ def save_transitions(result, folder, period_days=PERIOD_DAYS):
 
 def main():
     if __package__:
-        from .plots import plot_transition_views
+        from .plots import plot_transition_views, plot_coverage
     else:
-        from plots import plot_transition_views
+        from plots import plot_transition_views, plot_coverage
 
     curves = load_curves()
     result = build_transitions(weekly_observations(curves))
@@ -290,6 +338,7 @@ def main():
     print(f"Saved {OUTPUT_FOLDER}")
     paths = plot_transition_views(result["P"], result["grid"], result["actions"],
                                   FIGURES_FOLDER, period_days=PERIOD_DAYS)
+    paths.append(plot_coverage(result["grid"], result["actions"], result["counts"], FIGURES_FOLDER))
     for path in paths:
         print(f"Saved {path}")
 

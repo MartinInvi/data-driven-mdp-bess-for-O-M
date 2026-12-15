@@ -2,11 +2,11 @@
 
 
 D_MAX = 0.2                 # fin de vida en SoH 0,80
-N_ESTADOS = 201             # daño de 0 a D_MAX en pasos de 0,001
+N_ESTADOS = 100             # daño de 0 a D_MAX en pasos de 0,001
 E_NOM = 57.344              # kWh por módulo (informe EE-EN-2025-1129-RB, sección 4.3)
 C_B = 6300.0                # USD: 57,344 kWh x 110 USD/kWh (BNEF 2025, llave en mano 4 h)
 
-REVENTAS = ("codo", "tanh")
+REVENTAS = ("codo", "tanh")  # Curves solved by main.py; add "linear" for the baseline.
 MESETA = (0.98, 0.865)      # SoH donde termina el codo inicial y donde empieza la caída final de la tanh
 CAIDAS = {"tanh": (0.35, 0.30, 0.35),   # parte de C_B perdida de SoH 1 a 0,98, de 0,98 a 0,865 y de 0,865 a 0,80
           "codo": (0.30, 0.70)}         # (prototipo del usuario: tanh(1,5 x) rotada pierde ~35 % en cada extremo);

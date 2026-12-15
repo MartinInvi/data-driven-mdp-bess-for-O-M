@@ -42,6 +42,7 @@
   ],
   "projection": "linear source weights; apply each loss at the source node; linear destination weights",
   "sample_weighting": "one observation per period of each cell's series (natural count), split by interpolation weights",
+  "reward_paths": "sample_paths have period_days + 1 damage values, shifted to the sample_states source node; sample_weights equal source projection weights",
   "time_scaling": "BESS operation: one cycle per day of depth DoD on the capacity left (DoD x (1 - d) EFC per day); damage read on each cell's curve against EFC",
   "cell_curves": "monotone least-squares fit of the RPT damage; cells that never reach d_max are left out",
   "outside_starting_damage_range": "excluded, not clipped",

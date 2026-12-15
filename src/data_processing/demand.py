@@ -64,10 +64,10 @@ class DemandBank:
         return served
 
 
-def make_demand_bank(daily, scenarios=5000, days=30, seed=42):
+def make_demand_bank(daily, scenarios=5000, days=7, seed=42):
     """Monte Carlo with the nine-state daily Markov model of the earlier MDP.
 
-    Each simulated month starts on a Monday. Transition probabilities depend
+    Each simulated week starts on a Monday. Transition probabilities depend
     on whether the *next* day is a weekday or weekend. Values are drawn from
     observed demand within the selected state and day type.
     """
@@ -113,10 +113,10 @@ def make_demand_bank(daily, scenarios=5000, days=30, seed=42):
 
     rng = np.random.default_rng(seed)
     samples = np.empty((scenarios, days), dtype=float)
-    for month in range(scenarios):
+    for week in range(scenarios):
         state = int(rng.choice(n_states, p=initial_weekday))
         pool = pools[0][state] if len(pools[0][state]) else global_pools[state]
-        samples[month, 0] = float(rng.choice(pool)) if len(pool) else float(
+        samples[week, 0] = float(rng.choice(pool)) if len(pool) else float(
             (edges[state] + edges[state + 1]) / 2)
         for day in range(1, days):
             is_weekend = day % 7 >= 5  # simulated first day is Monday
@@ -125,7 +125,7 @@ def make_demand_bank(daily, scenarios=5000, days=30, seed=42):
             pool = pools[is_weekend][state]
             if not len(pool):
                 pool = global_pools[state]
-            samples[month, day] = float(rng.choice(pool)) if len(pool) else float(
+            samples[week, day] = float(rng.choice(pool)) if len(pool) else float(
                 (edges[state] + edges[state + 1]) / 2)
     return DemandBank(samples)
 
@@ -135,73 +135,14 @@ def expected_daily_reward(bank, capacity, day, price, penalty):
     return price * served - penalty * (float(bank.mean[day]) - served)
 
 
-def plot_demand(samples, folder, seed):
-    """Save a total-demand histogram and the first simulated scenario.
-
-    Totals include only the 14:00-15:00 window on each simulated day.
-    Scenario zero is selected without additional sampling or selection by value.
-    """
-    import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    samples = np.asarray(samples, dtype=float)
-    if (samples.ndim != 2 or min(samples.shape) < 1 or
-            not np.all(np.isfinite(samples)) or np.any(samples < 0)):
-        raise ValueError("Plot samples must be a nonempty scenarios x days array")
-    folder = Path(folder)
-    folder.mkdir(parents=True, exist_ok=True)
-
-    def save(fig, name):
-        try:
-            fig.tight_layout()
-            fig.savefig(folder / f"{name}.png", dpi=300,
-                        bbox_inches="tight")
-        finally:
-            plt.close(fig)
-
-    n_days = samples.shape[1]
-    fig, ax = plt.subplots(figsize=(10, 5.5))
-    ax.hist(samples.sum(axis=1), bins=30, color="#05455E",
-            edgecolor="0.25", linewidth=0.6, alpha=0.88)
-    ax.set(xlabel=f"{n_days}-day demand, 14:00-15:00 only [kWh]",
-           ylabel="Empirical frequency",
-           title=f"Monte Carlo {n_days}-day demand distribution")
-    ax.grid(True, axis="y", color="0.90", linestyle="--", linewidth=0.5)
-    ax.set_axisbelow(True)
-    ax.text(0.99, 0.95, f"Scenarios = {len(samples)}\nSeed = {seed}",
-            transform=ax.transAxes, ha="right", va="top", fontsize=9)
-    save(fig, "monthly_demand")
-
-    demand = samples[0]
-    days = np.arange(1, n_days + 1)
-    fig, ax = plt.subplots(figsize=(12, 5.5))
-    for start in range(5, n_days, 7):
-        ax.axvspan(start + 0.5, min(start + 2.5, n_days + 0.5),
-                   color="#072BF5", alpha=0.10,
-                   label="Weekend" if start == 5 else None)
-    ax.plot(days, demand, "o-", color="#1D0FE4", markersize=4,
-            label="Simulated daily demand")
-    ax.axhline(demand.mean(), color="0.35", linestyle="--",
-               label=f"Scenario daily mean = {demand.mean():.2f} kWh")
-    ax.set(xlabel="Simulated day (day 1 is Monday)",
-           ylabel="Energy demand, 14:00-15:00 [kWh]",
-           title="Simulated scenario: aggregated A+B+C demand",
-           xlim=(0.5, n_days + 0.5))
-    ax.set_xticks(sorted(set([1, *range(5, n_days + 1, 5), n_days])))
-    ax.grid(True, axis="y", color="0.90", linestyle="--", linewidth=0.5)
-    ax.set_axisbelow(True)
-    ax.legend(loc="upper right", fontsize=9)
-    ax.text(0.99, 0.03,
-            f"Scenario 1 | Seed = {seed} | {n_days}-day total = {demand.sum():.2f} kWh",
-            transform=ax.transAxes, ha="right", va="bottom", fontsize=9)
-    save(fig, "simulated_daily_demand")
-
-
 def main():
     """Generate demand figures using paths relative to the repository root."""
     import argparse
+
+    if __package__:
+        from .plots import plot_demand
+    else:
+        from plots import plot_demand
 
     root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
@@ -210,7 +151,7 @@ def main():
     parser.add_argument("--output-folder", type=Path,
                         default=root / "Output" / "Figures" / "Demand")
     parser.add_argument("--scenarios", type=int, default=5000)
-    parser.add_argument("--days", type=int, default=30)
+    parser.add_argument("--days", type=int, default=7)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
     daily = load_daily_demand(args.data_folder)

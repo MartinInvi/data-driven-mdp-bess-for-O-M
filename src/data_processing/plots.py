@@ -21,6 +21,84 @@ def save_figure(fig, folder, name):
     return path
 
 
+def plot_demand(samples, folder, seed):
+    """Save a total-demand histogram and the first simulated scenario.
+
+    Totals include only the 14:00-15:00 window on each simulated day.
+    Scenario zero is selected without additional sampling or selection by value.
+    """
+    samples = np.asarray(samples, dtype=float)
+    if (samples.ndim != 2 or min(samples.shape) < 1 or
+            not np.all(np.isfinite(samples)) or np.any(samples < 0)):
+        raise ValueError("Plot samples must be a nonempty scenarios x days array")
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+
+    paths = []
+
+    n_days = samples.shape[1]
+    fig, ax = plt.subplots(figsize=(10, 5.5))
+    ax.hist(samples.sum(axis=1), bins=30, color="#05455E",
+            edgecolor="0.25", linewidth=0.6, alpha=0.88)
+    ax.set(xlabel=f"{n_days}-day demand, 14:00-15:00 only [kWh]",
+           ylabel="Empirical frequency",
+           title=f"Monte Carlo {n_days}-day demand distribution")
+    ax.grid(True, axis="y", color="0.90", linestyle="--", linewidth=0.5)
+    ax.set_axisbelow(True)
+    ax.text(0.99, 0.95, f"Scenarios = {len(samples)}\nSeed = {seed}",
+            transform=ax.transAxes, ha="right", va="top", fontsize=9)
+    fig.tight_layout()
+    paths.append(save_figure(fig, folder, "weekly_demand"))
+
+    demand = samples[0]
+    days = np.arange(1, n_days + 1)
+    fig, ax = plt.subplots(figsize=(12, 5.5))
+    for start in range(5, n_days, 7):
+        ax.axvspan(start + 0.5, min(start + 2.5, n_days + 0.5),
+                   color="#072BF5", alpha=0.10,
+                   label="Weekend" if start == 5 else None)
+    ax.plot(days, demand, "o-", color="#1D0FE4", markersize=4,
+            label="Simulated daily demand")
+    ax.axhline(demand.mean(), color="0.35", linestyle="--",
+               label=f"Scenario daily mean = {demand.mean():.2f} kWh")
+    ax.set(xlabel="Simulated day (day 1 is Monday)",
+           ylabel="Energy demand, 14:00-15:00 [kWh]",
+           title="Simulated scenario: aggregated A+B+C demand",
+           xlim=(0.5, n_days + 0.5))
+    ax.set_xticks(sorted(set([1, *range(5, n_days + 1, 5), n_days])))
+    ax.grid(True, axis="y", color="0.90", linestyle="--", linewidth=0.5)
+    ax.set_axisbelow(True)
+    ax.legend(loc="upper right", fontsize=9)
+    ax.text(0.99, 0.03,
+            f"Scenario 1 | Seed = {seed} | {n_days}-day total = {demand.sum():.2f} kWh",
+            transform=ax.transAxes, ha="right", va="bottom", fontsize=9)
+    fig.tight_layout()
+    paths.append(save_figure(fig, folder, "simulated_daily_demand"))
+    return paths
+
+
+def plot_coverage(grid, actions, counts, folder):
+    """Show projected observation weight, not raw cell counts or probabilities."""
+    mass = np.asarray(counts).sum(axis=2)[:, 1:].T
+    masked = np.ma.masked_where(mass <= 0, mass)
+    cmap = plt.get_cmap("Blues").copy()
+    cmap.set_bad("0.90")
+    step = grid[1] - grid[0]
+    fig, ax = plt.subplots(figsize=(11, 4.5), layout="constrained")
+    image = ax.imshow(masked, origin="lower", aspect="auto", interpolation="nearest",
+                      extent=[grid[0] - step / 2, grid[-1] + step / 2,
+                              -0.5, len(actions) - 1.5], cmap=cmap,
+                      vmin=0, vmax=max(float(mass.max()), 1))
+    ax.set_yticks(np.arange(len(actions) - 1), [f"{dod:g}" for dod in actions[1:]])
+    ax.set(xlabel="Initial damage d", ylabel="Applied DoD", xlim=(grid[0], grid[-1]),
+           title="ISU base: coverage of projected weekly observations")
+    top = ax.secondary_xaxis("top", functions=(lambda x: 1 - x, lambda x: 1 - x))
+    top.set_xlabel("State of health (SoH)")
+    fig.colorbar(image, ax=ax, label="Total observation weight")
+    fig.supxlabel("Gray: zero empirical weight | DoD 0 and absorbing EOL are model assumptions.", fontsize=9)
+    return save_figure(fig, folder, "data_coverage")
+
+
 def transition_rows(p, grid, states=(0.0, 0.10, 0.17)):
     """Select exact tensor rows at the closest grid nodes; do not interpolate."""
     return [(float(grid[i]), p[i]) for i in
@@ -136,6 +214,7 @@ def plot_transition_views(p, grid, actions, folder, period_days=7,
     return paths
 
 
+# Exploratory mean-based isotonic figures; not used by the weekly ISU base run.
 def plot_isu_dod(soh=0.86):
     folder = ROOT / "Data/Processed/ISU"
     base = pd.read_csv(folder / "base/dod_summary.csv")
@@ -198,8 +277,3 @@ def plot_isu_soh_grid():
     fig.savefig(path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     print(f"Saved {path}")
-
-
-if __name__ == "__main__":
-    plot_isu_dod()
-    plot_isu_soh_grid()

@@ -1,207 +1,354 @@
-"""Monthly rewards, replacement, Bellman solution, and policy propagation."""
+"""Weekly BESS MDP: replacement, Bellman solution, and policy trajectories."""
 
 from __future__ import annotations
 
 import numpy as np
 
-from .degradation import CellCurve
-from .montecarlo import block_capacities
 
-def resale_value(d: np.ndarray | float, battery_cost: float, d_max: float) -> np.ndarray:
-    if battery_cost <= 0 or not 0 < d_max < 1:
-        raise ValueError("Invalid battery cost or end-of-life damage")
-    return battery_cost * (1.0 - np.clip(np.asarray(d), 0, d_max) / d_max)
+def make_mdp_kernel(weekly: np.ndarray) -> np.ndarray:
+    """Append replacement to P_7[state, DoD, next_state].
 
+    Unsupported operating rows stay NaN. Replacement occupies a full week
+    and the following week starts with a new battery at state zero.
+    """
+    weekly = np.asarray(weekly, dtype=float)
+    if weekly.ndim != 3 or weekly.shape[0] != weekly.shape[2]:
+        raise ValueError("Expected P_7[state, action, next_state]")
 
+    finite = np.isfinite(weekly).all(axis=2)
+    missing = np.isnan(weekly).all(axis=2)
+    if (not np.all(finite | missing) or
+            np.any(weekly[finite] < -1e-12) or
+            not np.allclose(weekly[finite].sum(axis=1), 1.0, atol=1e-10)):
+        raise ValueError("Invalid or partly missing transition rows")
 
-def make_mdp_kernel(monthly: np.ndarray) -> np.ndarray:
-    actions, n, n2 = monthly.shape
-    if n != n2:
-        raise ValueError("Monthly kernel must be square")
-    p = np.empty((n, actions + 1, n), dtype=float)
-    p[:, :actions, :] = monthly.transpose(1, 0, 2)
-    p[:, actions, :] = 0.0
-    p[:, actions, 0] = 1.0
+    n_states, n_actions, _ = weekly.shape
+    p = np.empty((n_states, n_actions + 1, n_states), dtype=float)
+    p[:, :-1, :] = weekly
+    p[:, -1, :] = 0.0
+    p[:, -1, 0] = 1.0
     return p
+
+
+def _feasible(p: np.ndarray, reward: np.ndarray) -> np.ndarray:
+    """Validate dimensions and identify actions usable by Bellman."""
+    if (p.ndim != 3 or p.shape[0] != p.shape[2] or
+            reward.shape != p.shape[:2] or np.isnan(reward).any()):
+        raise ValueError("Invalid MDP dimensions or rewards")
+
+    feasible = np.isfinite(reward) & np.isfinite(p).all(axis=2)
+    if not np.all(feasible.any(axis=1)):
+        raise ValueError("At least one state has no feasible action")
+
+    rows = p[feasible]
+    if (np.any(rows < -1e-12) or
+            not np.allclose(rows.sum(axis=1), 1.0, atol=1e-10)):
+        raise ValueError("A feasible transition row is not stochastic")
+    return feasible
+
 
 def evaluate_policy(p: np.ndarray, reward: np.ndarray,
                     policy: np.ndarray, gamma: float) -> np.ndarray:
-    n = len(policy)
-    if not 0 < gamma < 1:
-        raise ValueError("Gamma must lie in (0, 1)")
-    selected_p = p[np.arange(n), policy]
-    selected_r = reward[np.arange(n), policy]
-    if not np.all(np.isfinite(selected_r)):
-        raise ValueError("Policy selects an infeasible action")
-    return np.linalg.solve(np.eye(n) - gamma * selected_p, selected_r)
+    """Exact value of a fixed weekly policy."""
+    p = np.asarray(p, dtype=float)
+    reward = np.asarray(reward, dtype=float)
+    policy = np.asarray(policy)
+    feasible = _feasible(p, reward)
+    n_states = p.shape[0]
+
+    if (not 0 < gamma < 1 or policy.shape != (n_states,) or
+            not np.issubdtype(policy.dtype, np.integer) or
+            np.any(policy < 0) or np.any(policy >= p.shape[1]) or
+            not np.all(feasible[np.arange(n_states), policy])):
+        raise ValueError("Invalid discount or policy selects an infeasible action")
+
+    selected_p = p[np.arange(n_states), policy]
+    selected_r = reward[np.arange(n_states), policy]
+    return np.linalg.solve(
+        np.eye(n_states) - gamma * selected_p,
+        selected_r,
+    )
 
 
 def solve_policy_iteration(p: np.ndarray, reward: np.ndarray,
                            gamma: float, max_iter: int = 100,
-                           verbose: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    n = p.shape[0]
-    policy = np.argmax(reward, axis=1)
+                           verbose: bool = False
+                           ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return (value, optimal action indices, action values)."""
+    p = np.asarray(p, dtype=float)
+    reward = np.asarray(reward, dtype=float)
+    feasible = _feasible(p, reward)
+    if not 0 < gamma < 1 or max_iter < 1:
+        raise ValueError("Invalid discount or iteration limit")
+
+    policy = np.argmax(np.where(feasible, reward, -np.inf), axis=1)
+    safe_p = np.where(feasible[:, :, None], p, 0.0)
+
     for iteration in range(1, max_iter + 1):
         value = evaluate_policy(p, reward, policy, gamma)
-        q_value = reward + gamma * np.einsum("iaj,j->ia", p, value)
+        continuation = gamma * np.einsum("iaj,j->ia", safe_p, value)
+        q_value = np.where(feasible, reward + continuation, -np.inf)
         improved = np.argmax(q_value, axis=1)
+
+        residual = float(
+            np.max(np.abs(np.max(q_value, axis=1) - value))
+        )
+        changes = int(np.count_nonzero(improved != policy))
+
         if verbose:
-            residual = float(np.max(np.abs(np.max(q_value, axis=1) - value)))
-            changes = int(np.sum(improved != policy))
-            print(f"Policy iteration {iteration}: V(SoH=1)={value[0]:,.2f}, "
-                  f"action changes={changes}, Bellman residual={residual:.3g}", flush=True)
-        if np.array_equal(improved, policy):
+            print(
+                f"Policy iteration {iteration}: "
+                f"V(SoH=1)={value[0]:,.2f}, "
+                f"action changes={changes}, "
+                f"Bellman residual={residual:.3g}",
+                flush=True,
+            )
+
+        if changes == 0:
             return value, policy, q_value
         policy = improved
+
     raise RuntimeError("Policy iteration did not converge")
 
 
-
-def solve_demand_informed(p: np.ndarray, scenario_rewards: np.ndarray,
-                          gamma: float, max_iter: int = 100,
-                          verbose: bool = False) -> tuple[np.ndarray, np.ndarray, float]:
-    """Optimal monthly action after observing the month's demand scenario."""
-    scenarios, n, actions = scenario_rewards.shape
-    if scenarios < 1 or p.shape != (n, actions, n) or not 0 < gamma < 1:
-        raise ValueError("Invalid demand-informed MDP dimensions or discount")
-    choices = np.argmax(scenario_rewards, axis=2)
-    for iteration in range(1, max_iter + 1):
-        frequencies = np.stack([(choices == a).mean(axis=0)
-                                for a in range(actions)], axis=1)
-        mean_transition = np.einsum("ia,iaj->ij", frequencies, p)
-        selected = np.take_along_axis(scenario_rewards, choices[:, :, None],
-                                      axis=2)[:, :, 0]
-        mean_reward = selected.mean(axis=0)
-        value = np.linalg.solve(np.eye(n) - gamma * mean_transition, mean_reward)
-        continuation = gamma * np.einsum("iaj,j->ia", p, value)
-        improved = np.argmax(scenario_rewards + continuation[None, :, :], axis=2)
-        residual = float(np.max(np.abs(
-            np.max(scenario_rewards + continuation[None, :, :], axis=2).mean(axis=0)
-            - value)))
-        if verbose:
-            changes = int(np.count_nonzero(improved != choices))
-            print(f"Demand-informed iteration {iteration}: V(SoH=1)={value[0]:,.2f}, "
-                  f"action changes={changes}, Bellman residual={residual:.3g}",
-                  flush=True)
-        if np.array_equal(improved, choices):
-            return value, choices, residual
-        choices = improved
-    raise RuntimeError("Demand-informed policy iteration did not converge")
-
-
-
-
 def policy_report(p: np.ndarray, reward: np.ndarray, optimal: np.ndarray,
-                  gamma: float, actions: tuple[float, ...]) -> dict[str, float]:
-    n = p.shape[0]
-    result = {"optimal": float(evaluate_policy(p, reward, optimal, gamma)[0])}
-    for a, dod in enumerate(actions):
-        fixed = np.full(n, a, dtype=int)
-        fixed[-1] = len(actions)  # replace at EOL
-        result[f"fixed_{dod:g}"] = float(evaluate_policy(p, reward, fixed, gamma)[0])
+                  gamma: float, actions: np.ndarray) -> dict[str, float]:
+    """Value at d=0 of optimal and fixed-DoD policies.
+
+    A fixed-DoD policy replaces when its action lacks data or it reaches EOL.
+    """
+    actions = np.asarray(actions, dtype=float)
+    feasible = _feasible(np.asarray(p), np.asarray(reward))
+
+    if p.shape[1] != len(actions) + 1:
+        raise ValueError("Expected DoD actions followed by replacement")
+
+    replacement = len(actions)
+    if not np.all(feasible[:, replacement]):
+        raise ValueError("Replacement must be available in every state")
+
+    result = {
+        "optimal": float(
+            evaluate_policy(p, reward, optimal, gamma)[0]
+        )
+    }
+
+    for action_index, dod in enumerate(actions):
+        fixed = np.full(p.shape[0], action_index, dtype=int)
+        fixed[~feasible[:, action_index]] = replacement
+        fixed[-1] = replacement
+        result[f"fixed_{dod:g}"] = float(
+            evaluate_policy(p, reward, fixed, gamma)[0]
+        )
+
     return result
 
 
-
 def propagate_policy(p: np.ndarray, reward: np.ndarray, policy: np.ndarray,
-                     grid: np.ndarray, actions: tuple[float, ...],
-                     months: int = 300) -> dict[str, np.ndarray]:
-    """Exact state-distribution propagation; no degradation Monte Carlo."""
-    distribution = np.zeros(len(grid))
-    distribution[0] = 1.0
-    soh, replace, mean_dod, payoff = [], [], [], []
-    chosen_p = p[np.arange(len(grid)), policy]
-    chosen_r = reward[np.arange(len(grid)), policy]
-    action_value = np.array([*actions, 0.0])[policy]
-    for _ in range(months):
-        soh.append(float(distribution @ (1.0 - grid)))
-        replace.append(float(distribution @ (policy == len(actions))))
-        mean_dod.append(float(distribution @ action_value))
-        payoff.append(float(distribution @ chosen_r))
-        distribution = distribution @ chosen_p
-    return {k: np.asarray(v) for k, v in
-            {"soh": soh, "replacement_probability": replace,
-             "mean_dod": mean_dod, "expected_reward": payoff}.items()}
-
-def simulate_policy_trajectory(
-    grid: np.ndarray, actions: tuple[float, ...],
-    kernels: dict, policy: np.ndarray,
-    demands: np.ndarray, energy_nominal: float, seed: int,
-    curves: list[CellCurve], groups: dict,
-) -> dict[str, np.ndarray]:
-    """Draw block states; report cell-averaged daily energy conditional on each state."""
+                     grid: np.ndarray, actions: np.ndarray,
+                     weeks: int = 300) -> dict[str, np.ndarray]:
+    """Propagate the state distribution exactly; no degradation sampling."""
+    p = np.asarray(p, dtype=float)
+    reward = np.asarray(reward, dtype=float)
+    policy = np.asarray(policy)
     grid = np.asarray(grid, dtype=float)
-    demands = np.asarray(demands, dtype=float)
-    n_months = len(demands)
+    actions = np.asarray(actions, dtype=float)
+    feasible = _feasible(p, reward)
     n_states = len(grid)
-    if (demands.shape != (n_months, 30) or n_months == 0 or
-            np.any(~np.isfinite(demands)) or np.any(demands < 0) or
-            energy_nominal <= 0 or policy.shape != (n_states,) or
-            any(kernels[key].shape != (len(actions), n_states, n_states)
-                for key in ("seven", "two", "month"))):
-        raise ValueError("Invalid trajectory inputs")
-    if np.any((policy < 0) | (policy > len(actions))):
-        raise ValueError("Invalid policy action")
-    if any(np.any(kernels[key] < -1e-12) or
-           not np.allclose(kernels[key].sum(axis=2), 1.0)
-           for key in ("seven", "two", "month")):
-        raise ValueError("Invalid monthly transition probabilities")
-    from .transitions import compose_month
-    if not np.allclose(compose_month(kernels["seven"], kernels["two"]),
-                       kernels["month"], atol=1e-10):
-        raise ValueError("Monthly kernel is not the composition of block kernels")
-    rng = np.random.default_rng(np.random.SeedSequence([seed, 9187]))
-    result = {key: np.zeros(n_months, dtype=float) for key in
-              ("soh_start", "soh_end", "dod", "demand", "discharged",
-               "served", "deficit", "surplus", "monthly_net_deficit",
-               "monthly_excess")}
-    result["replacement"] = np.zeros(n_months, dtype=bool)
-    result["state_index"] = np.zeros(n_months, dtype=int)
-    result["next_state_index"] = np.zeros(n_months, dtype=int)
+
+    if (grid.shape != (p.shape[0],) or
+            p.shape[1] != len(actions) + 1 or
+            weeks < 1 or policy.shape != (n_states,) or
+            not np.issubdtype(policy.dtype, np.integer) or
+            np.any(policy < 0) or np.any(policy >= p.shape[1]) or
+            not np.all(feasible[np.arange(n_states), policy])):
+        raise ValueError("Invalid policy propagation inputs")
+
+    distribution = np.zeros(n_states)
+    distribution[0] = 1.0
+    chosen_p = p[np.arange(n_states), policy]
+    chosen_r = reward[np.arange(n_states), policy]
+    action_value = np.r_[actions, 0.0][policy]
+
+    result = {
+        key: np.empty(weeks)
+        for key in (
+            "soh",
+            "replacement_probability",
+            "mean_dod",
+            "expected_reward",
+        )
+    }
+
+    for week in range(weeks):
+        result["soh"][week] = distribution @ (1.0 - grid)
+        result["replacement_probability"][week] = (
+            distribution @ (policy == len(actions))
+        )
+        result["mean_dod"][week] = distribution @ action_value
+        result["expected_reward"][week] = distribution @ chosen_r
+        distribution = distribution @ chosen_p
+
+    return result
+
+
+def simulate_policy_trajectory(grid: np.ndarray, actions: np.ndarray,
+                               transitions, policy: np.ndarray,
+                               demands: np.ndarray, energy_nominal: float,
+                               seed: int) -> dict[str, np.ndarray]:
+    """Simulate one path, drawing each week from its kernel's weighted paths.
+
+    The drawn seven-day damage path determines both daily delivery capacity
+    and the destination state. Demands has shape (weeks, 7).
+    """
+    from data_processing.transitions import node_weights
+
+    grid = np.asarray(grid, dtype=float)
+    actions = np.asarray(actions, dtype=float)
+    policy = np.asarray(policy)
+    demands = np.asarray(demands, dtype=float)
+    n_weeks = len(demands)
+
+    if (demands.shape != (n_weeks, 7) or n_weeks == 0 or
+            not np.all(np.isfinite(demands)) or
+            np.any(demands < 0) or
+            energy_nominal <= 0 or
+            policy.shape != (len(grid),) or
+            not np.issubdtype(policy.dtype, np.integer) or
+            np.any(policy < 0) or np.any(policy > len(actions))):
+        raise ValueError("Invalid weekly trajectory inputs")
+
+    states = np.asarray(transitions["sample_states"], dtype=int)
+    action_indices = np.asarray(
+        transitions["sample_actions"], dtype=int
+    )
+    weights = np.asarray(
+        transitions["sample_weights"], dtype=float
+    )
+    paths = np.asarray(
+        transitions["sample_paths"], dtype=float
+    )
+
+    if (paths.shape != (len(states), 8) or
+            weights.shape != states.shape or
+            action_indices.shape != states.shape):
+        raise ValueError("Invalid saved transition paths")
+
+    rng = np.random.default_rng(seed)
+    result = {
+        key: np.zeros(n_weeks, dtype=float)
+        for key in (
+            "soh_start",
+            "soh_end",
+            "dod",
+            "demand",
+            "discharged",
+            "served",
+            "deficit",
+            "surplus",
+            "weekly_net_deficit",
+            "weekly_excess",
+        )
+    }
+    result["replacement"] = np.zeros(n_weeks, dtype=bool)
+    result["state_index"] = np.zeros(n_weeks, dtype=int)
+    result["next_state_index"] = np.zeros(n_weeks, dtype=int)
+
+    cache = {}
     state = 0
-    capacity_cache = {}
-    for month in range(n_months):
-        start_state = state
+
+    for week in range(n_weeks):
         action_index = int(policy[state])
-        result["state_index"][month] = state
-        result["soh_start"][month] = 1 - grid[state]
-        result["demand"][month] = float(demands[month].sum())
+        result["state_index"][week] = state
+        result["soh_start"][week] = 1 - grid[state]
+        result["demand"][week] = demands[week].sum()
+
         if action_index == len(actions):
-            result["replacement"][month] = True
+            result["replacement"][week] = True
             state = 0
-        elif actions[action_index] == 0:
-            state = start_state
-        else:
-            action = float(actions[action_index])
-            result["dod"][month] = action
-            if action_index not in capacity_cache:
-                capacity_cache[action_index] = block_capacities(
-                    curves, grid, action, groups, 7, energy_nominal)
-            capacities, weights = capacity_cache[action_index]
-            for block in range(5):
-                days = 7 if block < 4 else 2
-                offset = 7 * block
-                daily_capacity = capacities[:days, state, :]
-                daily_demand = demands[month, offset:offset + days]
-                result["discharged"][month] += float(
-                    (daily_capacity @ weights).sum())
-                result["served"][month] += float((np.minimum(
-                    daily_demand[:, None], daily_capacity) @ weights).sum())
-                kernel = kernels["seven"] if block < 4 else kernels["two"]
-                state = int(rng.choice(n_states, p=kernel[action_index, state]))
-        result["next_state_index"][month] = state
-        result["soh_end"][month] = 1 - grid[state]
-        result["deficit"][month] = result["demand"][month] - result["served"][month]
-        result["surplus"][month] = (result["discharged"][month] -
-                                    result["served"][month])
-        result["monthly_net_deficit"][month] = max(
-            result["demand"][month] - result["discharged"][month], 0.0)
-        result["monthly_excess"][month] = max(
-            result["discharged"][month] - result["demand"][month], 0.0)
-    if (np.min(result["deficit"]) < -1e-8 or np.min(result["surplus"]) < -1e-8 or
-            not np.allclose(result["demand"], result["served"] + result["deficit"]) or
-            not np.allclose(result["discharged"], result["served"] + result["surplus"]) or
-            np.any((result["monthly_net_deficit"] > 1e-8) &
-                   (result["monthly_excess"] > 1e-8))):
-        raise AssertionError("The simulated monthly energy balances do not close")
+
+        elif actions[action_index] != 0:
+            key = (state, action_index)
+
+            if key not in cache:
+                indices = np.flatnonzero(
+                    (states == state) &
+                    (action_indices == action_index)
+                )
+                if not len(indices):
+                    raise ValueError(
+                        f"No transition paths for state/action {key}"
+                    )
+                path_weights = weights[indices]
+                cache[key] = (
+                    indices,
+                    path_weights / path_weights.sum(),
+                )
+
+            indices, probabilities = cache[key]
+            path = paths[
+                rng.choice(indices, p=probabilities)
+            ]
+
+            if not np.isclose(path[0], grid[state]):
+                raise ValueError(
+                    "Transition path starts at the wrong state"
+                )
+
+            capacity = (
+                energy_nominal
+                * (1 - path[:-1])
+                * actions[action_index]
+            )
+            capacity[path[:-1] >= grid[-1] - 1e-10] = 0.0
+
+            result["dod"][week] = actions[action_index]
+            result["discharged"][week] = capacity.sum()
+            result["served"][week] = np.minimum(
+                demands[week], capacity
+            ).sum()
+
+            destination = node_weights(
+                float(path[-1]), grid
+            )
+            state = int(rng.choice(
+                [node for node, _ in destination],
+                p=[weight for _, weight in destination],
+            ))
+
+        result["next_state_index"][week] = state
+        result["soh_end"][week] = 1 - grid[state]
+        result["deficit"][week] = (
+            result["demand"][week]
+            - result["served"][week]
+        )
+        result["surplus"][week] = (
+            result["discharged"][week]
+            - result["served"][week]
+        )
+        result["weekly_net_deficit"][week] = max(
+            result["demand"][week]
+            - result["discharged"][week],
+            0.0,
+        )
+        result["weekly_excess"][week] = max(
+            result["discharged"][week]
+            - result["demand"][week],
+            0.0,
+        )
+
+    if (not np.allclose(
+            result["demand"],
+            result["served"] + result["deficit"],
+        ) or not np.allclose(
+            result["discharged"],
+            result["served"] + result["surplus"],
+        ) or np.any(
+            (result["weekly_net_deficit"] > 1e-8) &
+            (result["weekly_excess"] > 1e-8)
+        )):
+        raise AssertionError(
+            "The weekly energy balances do not close"
+        )
+
     return result

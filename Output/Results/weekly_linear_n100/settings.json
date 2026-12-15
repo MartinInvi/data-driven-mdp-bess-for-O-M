@@ -1,0 +1,31 @@
+{
+  "period_days": 7,
+  "n_states": 100,
+  "actions": [
+    0.0,
+    0.25,
+    0.45,
+    0.65,
+    1.0
+  ],
+  "transition_file": "C:\\Users\\Mart\u00edn\\Desktop\\BESS-MDP-oficial\\data-driven-mdp-bess-for-O&M\\Output\\Precomputed\\isu_base\\transitions.npz",
+  "transition_weighting": "natural count, source projection",
+  "resale": "linear",
+  "energy_nominal_kwh": 57.344,
+  "battery_cost_usd": 6300.0,
+  "price_usd_per_kwh": 0.05,
+  "penalty_usd_per_kwh": 0.15,
+  "demand_scale": 0.0675,
+  "demand_scenarios": 5000,
+  "demand_seed": 42,
+  "gamma_week": 0.9985029891529343,
+  "value_at_new_battery": -16101.602133008344,
+  "policy_values_at_new_battery": {
+    "optimal": -16101.602133008344,
+    "fixed_0": -30779.91279020955,
+    "fixed_0.25": -22244.41279084679,
+    "fixed_0.45": -23217.92254613418,
+    "fixed_0.65": -29727.701421615282,
+    "fixed_1": -88121.06091157706
+  }
+}

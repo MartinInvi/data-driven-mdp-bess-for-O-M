@@ -78,3 +78,48 @@ The same command generates three PNG figures in
 tensor rows nearest damage 0, 0.10, and 0.17, with the actual grid values in the
 panel titles. Gray rows indicate missing observations. Figure titles use the
 configured transition period (seven days by default).
+
+## Weekly MDP and resale cases
+
+Run the integrated weekly model with:
+
+```powershell
+python main.py
+```
+
+Select resale cases in `src/data_driven_mdp_bess/parameters.py` using `REVENTAS`.
+The current selection is `("codo", "tanh")`; add `"linear"` for the linear
+reference. `MESETA` and `CAIDAS` in that same file configure the nonlinear curves.
+All curves are evaluated by `src/data_driven_mdp_bess/resale.py`.
+
+Transition paths, the demand bank, and operating rewards are shared across
+resale cases. Each curve changes the replacement reward and the resulting
+optimal policy. Replacing takes seven days with no service and earns resale
+minus battery cost and the expected unmet-demand penalty.
+
+Each case writes its solution and tables to
+`Output/Results/weekly_<curve>_n<states>/`. `solution.npz` includes the actual
+`resale_values` vector and curve name; `policy_value.csv` includes resale in USD.
+`settings.json` records the curve, cost, breakpoints and loss fractions used.
+A summary is saved as `Output/Results/resale_comparison_n<states>.csv`.
+
+## Figures
+
+All figures use English labels and are saved as PNG at 300 dpi.
+
+- `src/data_processing/plots.py`: demand scenarios, transition PMFs, heatmaps,
+  bubbles, and projected observation coverage. The exploratory isotonic plotting
+  functions remain here but are not called by the weekly ISU base pipeline.
+- `src/data_driven_mdp_bess/plots.py`: optimal policy, optimal value, resale,
+  policy evaluation table, simulated weekly energy balance, and expected damage.
+
+`python main.py` generates six MDP figures per selected resale curve in
+`Output/Figures/ISU/base/MDP/weekly_<curve>_n<states>/`. The resale figure uses
+the saved reward input vector. The energy balance uses daily service summed
+within each week; unmet demand and surplus are not netted across days.
+The expected-damage figure uses the operating kernel, leaves unsupported rows
+as gaps, and marks the policy's replacement regions separately.
+
+Demand figures remain in `Output/Figures/Demand/`. The transition views and
+`data_coverage.png` are saved in `Output/Figures/ISU/base/Transitions/`.
+Coverage shows weighted weekly observations, not a count of independent cells.
