@@ -111,6 +111,54 @@ def solve_policy_iteration(p: np.ndarray, reward: np.ndarray,
     raise RuntimeError("Policy iteration did not converge")
 
 
+def best_monotone_policy(p, reward, gamma, policy):
+    """Best policy whose DoD never rises as SoH falls, with the (up to three) DoD used by the free optimum.
+
+    Tries every cut t1 <= t2 <= R: highest DoD on [0, t1), middle DoD on [t1, t2), lowest DoD on
+    [t2, R) and replacement from R on. Operating never lowers the damage, so V(i) = a(i) + b(i) V(0)
+    is filled backward without linear solves; b(i) is the discounted chance of restarting at d = 0.
+    """
+    n, replace = len(policy), p.shape[1] - 1
+    sold = np.flatnonzero(policy == replace)
+    levels = sorted(set(policy[:sold[0] if len(sold) else n]), reverse=True)
+    if not levels:                                    # the free optimum replaces a new battery
+        return policy.copy()
+    high, mid, low = levels + levels[-1:] * (3 - len(levels))
+
+    def backward(a, b, action, top):
+        """a, b on [0, top) with `action`, given a, b from top on."""
+        for i in range(top - 1, -1, -1):
+            row, stay = p[i, action], 1 - gamma * p[i, action, i]
+            a[i] = (reward[i, action] + gamma * (row[i + 1:] * a[i + 1:]).sum()) / stay
+            b[i] = gamma * (row[i + 1:] * b[i + 1:]).sum() / stay
+
+    # Discounted weeks in each state from d = 0 with the highest DoD, the reward gathered before t1
+    # and where the chain first enters the states >= t1 (row t1; row 0 is d = 0 itself).
+    w = np.zeros(n - 1)
+    for j in range(n - 1):
+        w[j] = (float(j == 0) + gamma * (w[:j] * p[:j, high, j]).sum()) / (1 - gamma * p[j, high, j])
+    before = np.concatenate(([0.0], np.cumsum(w * reward[:n - 1, high])))
+    enter = np.triu(np.vstack((np.eye(n)[0], gamma * np.cumsum(w[:, None] * p[:n - 1, high], axis=0))))
+
+    best, best_value = None, -np.inf
+    for cut_r in range(1, n):
+        low_a, low_b = np.zeros(n), np.zeros(n)
+        low_a[cut_r:], low_b[cut_r:] = reward[cut_r:, replace], gamma
+        backward(low_a, low_b, low, cut_r)
+        for cut_2 in range(cut_r + 1):
+            a, b = low_a.copy(), low_b.copy()
+            backward(a, b, mid, cut_2)
+            rows = enter[:cut_2 + 1]
+            value = (before[:cut_2 + 1] + (rows * a).sum(axis=1)) / (1 - (rows * b).sum(axis=1))
+            cut_1 = int(np.argmax(value))
+            if value[cut_1] > best_value:
+                best, best_value = (cut_1, cut_2, cut_r), value[cut_1]
+    cut_1, cut_2, cut_r = best
+    monotone = np.full(n, replace)
+    monotone[:cut_1], monotone[cut_1:cut_2], monotone[cut_2:cut_r] = high, mid, low
+    return monotone
+
+
 def policy_report(p: np.ndarray, reward: np.ndarray, optimal: np.ndarray,
                   gamma: float, actions: np.ndarray) -> dict[str, float]:
     """Value at d=0 of optimal and fixed-DoD policies.

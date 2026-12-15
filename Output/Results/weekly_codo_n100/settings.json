@@ -8,7 +8,7 @@
     0.65,
     1.0
   ],
-  "transition_file": "C:\\Users\\Mart\u00edn\\Desktop\\BESS-MDP-oficial\\data-driven-mdp-bess-for-O&M\\Output\\Precomputed\\isu_base\\transitions.npz",
+  "transition_file": "C:\\Users\\Lukas\\Documents\\MDP\\data-driven-mdp-bess-for-O-M\\Output\\Precomputed\\isu_base\\transitions.npz",
   "transition_weighting": "natural count, source projection",
   "resale": "codo",
   "resale_parameters": {
@@ -31,13 +31,16 @@
   "demand_seed": 42,
   "trajectory_seed": 43,
   "gamma_week": 0.9985029891529343,
-  "value_at_new_battery": -20701.698865006838,
+  "policy": "best monotone (DoD never rises as SoH falls)",
+  "value_at_new_battery": -20954.61715180707,
+  "free_optimum_value_at_new_battery": -20701.698865006838,
+  "monotone_loss_pct": 1.2217272043684912,
   "policy_values_at_new_battery": {
-    "optimal": -20701.698865006838,
+    "optimal": -20954.61715180707,
     "fixed_0": -30779.91279020955,
     "fixed_0.25": -22244.41279084679,
     "fixed_0.45": -23217.92254613418,
-    "fixed_0.65": -29727.701421615282,
+    "fixed_0.65": -29727.701421615537,
     "fixed_1": -88121.06091157706
   }
 }

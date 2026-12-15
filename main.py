@@ -31,6 +31,8 @@ from data_driven_mdp_bess.plots import (
     plot_evaluation_table, plot_policy_energy_balance, plot_expected_damage,
 )
 from data_driven_mdp_bess.mdp import (
+    best_monotone_policy,
+    evaluate_policy,
     make_mdp_kernel,
     policy_report,
     propagate_policy,
@@ -108,8 +110,13 @@ def solve_resale_case(curve, grid, actions, p, base_reward, bank,
     reward[:, -1] += resale
 
     print(f"\nResale curve: {curve}", flush=True)
-    value, policy, q_value = solve_policy_iteration(
+    free_value, free_policy, q_value = solve_policy_iteration(
         p, reward, par.GAMMA_SEMANA, verbose=True)
+    # DoD that never rises as SoH falls: the free optimum zigzags between near-equal DoD
+    policy = best_monotone_policy(p, reward, par.GAMMA_SEMANA, free_policy)
+    value = evaluate_policy(p, reward, policy, par.GAMMA_SEMANA)
+    loss = 100 * (free_value[0] - value[0]) / abs(free_value[0])
+    print(f"Monotone policy: V(SoH=1) = {value[0]:,.2f} USD, {loss:.2f} % below the free optimum")
     report = policy_report(p, reward, policy, par.GAMMA_SEMANA, actions)
     weeks = min(260, len(bank.samples))
     expected = propagate_policy(
@@ -138,6 +145,7 @@ def solve_resale_case(curve, grid, actions, p, base_reward, bank,
     np.savez_compressed(
         results / "solution.npz", P=p, R=reward, V=value,
         policy=policy, Q=q_value, grid=grid, actions=actions,
+        free_policy=free_policy, free_value=free_value,
         resale_values=resale, resale_curve=curve)
 
     resale_parameters = {
@@ -165,14 +173,17 @@ def solve_resale_case(curve, grid, actions, p, base_reward, bank,
         "demand_seed": par.SEMILLA_DEMANDA,
         "trajectory_seed": par.SEMILLA_DEMANDA + 1,
         "gamma_week": par.GAMMA_SEMANA,
+        "policy": "best monotone (DoD never rises as SoH falls)",
         "value_at_new_battery": float(value[0]),
+        "free_optimum_value_at_new_battery": float(free_value[0]),
+        "monotone_loss_pct": loss,
         "policy_values_at_new_battery": report,
     }
     (results / "settings.json").write_text(
         json.dumps(settings, indent=2), encoding="utf-8")
     if make_plots:
         folder = MDP_FIGURES / results.name
-        label = f"Resale: {curve}"
+        label = f"Resale: {curve}, monotone DoD"
         plot_optimal_policy(grid, actions, policy, folder, label)
         plot_optimal_value(grid, value, folder, label)
         plot_resale(grid, resale, policy, actions, folder, label)
