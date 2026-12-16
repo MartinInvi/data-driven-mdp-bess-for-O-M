@@ -1,0 +1,30 @@
+{
+  "dataset": "IMPERIAL",
+  "resale": "tanh",
+  "replicates": 100,
+  "seed": 20261215,
+  "policy": "unconstrained Bellman optimum",
+  "cell_resampling": "whole cell curves, with replacement within experiment-temperature strata",
+  "curve_fit_method": "linear_least_squares",
+  "inferred_curve_noise_fraction": 0.0,
+  "inferred_curve_noise_note": "disabled in bootstrap to isolate cell-resampling variability",
+  "demand_scenarios": 5000,
+  "stratum_cell_counts": {
+    "E3_10C": 3,
+    "E3_25C": 3,
+    "E3_40C": 3,
+    "E5_10C": 3,
+    "E5_25C": 2,
+    "E5_40C": 3
+  },
+  "value_at_new_battery_quantiles_usd": {
+    "q05": -20762.530746400807,
+    "median": -20138.819377889035,
+    "q95": -19593.808229050857
+  },
+  "replacement_threshold_soh_quantiles": {
+    "q05": 0.8141414141414142,
+    "median": 0.8161616161616162,
+    "q95": 0.8162626262626262
+  }
+}

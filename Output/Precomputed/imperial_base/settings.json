@@ -1,0 +1,90 @@
+{
+  "case": "imperial_base",
+  "input": "Data\\Raw\\Degradation\\IMPERIAL\\{Expt 3 zip, Expt 5 zip, experiment_metadata.xlsx}",
+  "rpt_reference": "SoH check-up nearest to EFC 0 (BoL), matching legacy rebase_efc=0",
+  "n_states": 100,
+  "d_max": 0.2,
+  "actions": [
+    0.0,
+    0.15,
+    0.2,
+    0.3,
+    0.4,
+    0.5,
+    0.6,
+    0.7,
+    0.8,
+    0.9,
+    1.0
+  ],
+  "period_days": 7,
+  "groups_by_nominal_dod": {
+    "0.15": [
+      "E3_40C"
+    ],
+    "1.0": [
+      "E5_40C"
+    ]
+  },
+  "selected_observations": 4462,
+  "tensor_axes": [
+    "state",
+    "action",
+    "next_state"
+  ],
+  "projection": "linear source weights; apply each loss at the source node; linear destination weights",
+  "sample_weighting": "one observation per weekly period of each selected 40 C cell curve; legacy DoD group mixtures",
+  "reward_paths": "sample_paths have period_days + 1 damage values, shifted to the sample_states source node; sample_weights equal source projection weights",
+  "time_scaling": "BESS operation: one cycle per day of depth DoD on the capacity left (DoD x (1 - d) EFC per day); damage read on each cell's curve against EFC",
+  "cell_curves": "per-cell nonlinear least-squares power-law fit d = a * EFC^z, extrapolated to d_max",
+  "outside_starting_damage_range": "excluded, not clipped",
+  "destination_above_d_max": "clipped to absorbing EOL node",
+  "missing_rows": "NaN; see valid mask and coverage.csv",
+  "assumed_rows": "identity for DoD=0; absorbing EOL; no replacement action",
+  "experiments": [
+    3,
+    5
+  ],
+  "temperature_c": 40,
+  "action_step": "legacy measured 0.15 plus 0.2-1.0 by 0.1",
+  "measured_action_anchors": [
+    0.15,
+    1.0
+  ],
+  "empirical_actions_in_policy": [
+    0.15,
+    1.0
+  ],
+  "assumed_actions": [
+    0.0
+  ],
+  "inferred_actions": 8,
+  "group_to_nominal_dod": {
+    "E3_40C": 0.15,
+    "E5_40C": 1.0
+  },
+  "cell_count": 6,
+  "efc_method": "cumulative Charge Throughput [Ah] / (2 * first C/10 Capacity [Ah]), matching legacy main_imperial.py",
+  "soh_method": "Performance Summary SoH normalized to the first valid check-up; non-increasing damage checkups are dropped before the curve fit",
+  "grouping": "experiments 3 and 5 at 40 C only; each measured DoD is its experiment curve group",
+  "temperature_pooling": "none; fixed at 40 C as in legacy main_imperial.py",
+  "negative_soh_jumps": 3,
+  "negative_jump_handling": "retained in rpt_soh_jumps.csv; non-increasing checkups excluded from the per-cell power-law fit",
+  "action_estimation": "neighboring empirical DoD transition rows mixed linearly by DoD as in legacy main_imperial.py",
+  "isotonic_max_adjustment": 0.0,
+  "curve_fit_method": "isotonic",
+  "curve_fit_max_abs_adjustment": 0.0,
+  "curve_fit_rms_adjustment": 0.0,
+  "reward_paths_match_P": true,
+  "inferred_curve_noise": {
+    "fraction_of_empirical_sd": 0.0,
+    "enabled": false
+  },
+  "cell_curve_method": "power_law_least_squares",
+  "action_status": "0 assumed idle; DoD 0.15 and 1.0 empirical; DoD 0.2 through 0.9 inferred by linear mixture",
+  "action_interpolation_noise": 0.0,
+  "cell_curve_fit": "d = a * EFC^z fitted by scipy curve_fit after dropping non-increasing damage readings",
+  "cell_curve_extrapolation": "power-law fit extended to d_max=0.20",
+  "outside_curve_support": "power-law extrapolation follows legacy main_imperial.py; MDP still uses the weekly time step",
+  "limits": "six cells at 40 C; measured DoD anchors are only 0.15 and 1.0; intermediate actions are linear mixtures, not new measurements"
+}

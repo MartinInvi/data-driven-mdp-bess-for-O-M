@@ -1,0 +1,63 @@
+{
+  "dataset": "imperial",
+  "period_days": 7,
+  "n_states": 100,
+  "actions": [
+    0.0,
+    0.15,
+    0.2,
+    0.3,
+    0.4,
+    0.5,
+    0.6,
+    0.7,
+    0.8,
+    0.9,
+    1.0
+  ],
+  "transition_file": "C:\\Users\\Lukas\\Documents\\MDP\\data-driven-mdp-bess-for-O-M\\Output\\Precomputed\\imperial_base\\transitions.npz",
+  "transition_curve_fit_method": "isotonic",
+  "transition_weighting": "natural count, source projection",
+  "resale": "codo",
+  "resale_parameters": {
+    "battery_cost_usd": 6300.0,
+    "d_max": 0.2,
+    "plateaus_soh": [
+      0.98
+    ],
+    "segment_loss_fractions": [
+      0.3,
+      0.7
+    ]
+  },
+  "energy_nominal_kwh": 57.344,
+  "battery_cost_usd": 6300.0,
+  "price_usd_per_kwh": 0.05,
+  "penalty_usd_per_kwh": 0.15,
+  "demand_scale": 0.0675,
+  "demand_scenarios": 5000,
+  "demand_seed": 42,
+  "trajectory_seed": 43,
+  "gamma_week": 0.9985029891529343,
+  "policy": "upward-monotone (DoD never falls as damage rises)",
+  "policy_method": "support-aware upward monotone policy improvement; exact policy evaluation",
+  "global_policy": "unconstrained Bellman optimum; no monotone post-processing",
+  "value_at_new_battery": -19490.340424206614,
+  "free_optimum_value_at_new_battery": -17967.997322038224,
+  "global_initial_action": "DoD 1",
+  "monotone_loss_pct": 8.472525206252097,
+  "policy_values_at_new_battery": {
+    "optimal": -19490.340424206614,
+    "fixed_0": -30779.91279020955,
+    "fixed_0.15": -24373.373688259268,
+    "fixed_0.2": -29176.998713292196,
+    "fixed_0.3": -23786.800821295416,
+    "fixed_0.4": -21609.337183481297,
+    "fixed_0.5": -20127.550054687137,
+    "fixed_0.6": -19398.313446405642,
+    "fixed_0.7": -19221.024209574538,
+    "fixed_0.8": -19240.22283655858,
+    "fixed_0.9": -19451.709541800934,
+    "fixed_1": -20262.75261796671
+  }
+}

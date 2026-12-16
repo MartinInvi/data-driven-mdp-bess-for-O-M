@@ -122,7 +122,7 @@ def load_curves(folder=ISU_FOLDER):
     return curves
 
 
-def weekly_observations(curves, period_days=PERIOD_DAYS):
+def weekly_observations(curves, period_days=PERIOD_DAYS, d_max=D_MAX):
     """One synthetic week and its daily damage path per period of each cell."""
     if period_days <= 0:
         raise ValueError("The period must contain at least one day")
@@ -131,14 +131,21 @@ def weekly_observations(curves, period_days=PERIOD_DAYS):
         if dod <= 0:
             raise ValueError("Cell trajectories require a positive DoD")
         u, d = 0.0, 0.0
-        while d < D_MAX:
+        while d < d_max:
             start = d
             daily_damage = [d]
+            complete_period = True
             for _ in range(period_days):
-                if d < D_MAX:
-                    u += dod * (1 - d)
-                    d = min(D_MAX, float(np.interp(u, efc, damage)))
+                if d < d_max:
+                    next_u = u + dod * (1 - d)
+                    if next_u > efc[-1] + 1e-10:
+                        complete_period = False
+                        break
+                    u = next_u
+                    d = min(d_max, float(np.interp(u, efc, damage)))
                 daily_damage.append(d)
+            if not complete_period:
+                break
             rows.append({"cell": cell, "group": group, "dod_action": dod,
                          "soh_from": 1 - start, "soh_to": 1 - d, "delta_soh": d - start,
                          "elapsed_days": period_days,
@@ -162,7 +169,8 @@ def node_weights(value, grid):
     return [(left, 1 - weight_right), (right, weight_right)]
 
 
-def build_transitions(increments, n_states=N_STATES, period_days=PERIOD_DAYS):
+def build_transitions(increments, n_states=N_STATES, period_days=PERIOD_DAYS,
+                      actions=ACTIONS, group_to_action=None, d_max=D_MAX):
     """Project synthetic weekly paths onto source and destination grid nodes.
 
     An observation contributes to both neighboring starting nodes. At each
@@ -175,30 +183,35 @@ def build_transitions(increments, n_states=N_STATES, period_days=PERIOD_DAYS):
     """
     if n_states < 2 or period_days <= 0:
         raise ValueError("At least two states and a positive period are required")
-    grid = np.linspace(0, D_MAX, n_states)
-    counts = np.zeros((n_states, len(ACTIONS), n_states))
-    observations = np.zeros((n_states, len(ACTIONS)), dtype=int)
-    cells = [[set() for _ in ACTIONS] for _ in grid]
-    mapping = {group: dod for dod, groups in GROUPS.items() for group in groups}
+    actions = np.asarray(actions, dtype=float)
+    if len(actions) < 1 or not np.isclose(actions[0], 0.0):
+        raise ValueError("The first action must be DoD = 0")
+    grid = np.linspace(0, d_max, n_states)
+    counts = np.zeros((n_states, len(actions), n_states))
+    observations = np.zeros((n_states, len(actions)), dtype=int)
+    cells = [[set() for _ in actions] for _ in grid]
+    mapping = group_to_action or {group: dod for dod, groups in GROUPS.items()
+                                  for group in groups}
 
     selected = increments.loc[increments["group"].isin(mapping)].copy()
     selected["action"] = selected["group"].map(mapping)
     if not np.allclose(selected["dod_action"], selected["action"]):
-        raise ValueError("Observed actions do not match the ISU base groups")
+        raise ValueError("Observed actions do not match their configured groups")
     columns = ["soh_from", "soh_to", "delta_soh", "elapsed_days"]
     if (not np.isfinite(selected[columns].to_numpy()).all() or
             (selected["delta_soh"] < 0).any() or
             (selected["elapsed_days"] <= 0).any()):
         raise ValueError("Invalid loss or time interval in the base observations")
-    if (selected["elapsed_days"] != period_days).any():
+    has_daily_paths = "daily_damage" in selected
+    if has_daily_paths and (selected["elapsed_days"] != period_days).any():
         raise ValueError("Daily paths must have exactly period_days steps")
     if not np.allclose(selected["delta_soh"], selected["soh_from"] - selected["soh_to"]):
         raise ValueError("Observed SoH and loss are inconsistent")
     selected["damage"] = 1 - selected["soh_from"]
     selected = selected.loc[(selected["damage"] >= 0) &
-                            (selected["damage"] < D_MAX - 1e-12)].copy()
+                            (selected["damage"] < d_max - 1e-12)].copy()
     if selected.empty:
-        raise ValueError("No ISU base observations inside the operating damage range")
+        raise ValueError("No observations inside the operating damage range")
     # Keep the original arithmetic for bit-for-bit compatibility with P.
     selected["loss"] = selected["delta_soh"] * period_days / selected["elapsed_days"]
 
@@ -208,26 +221,30 @@ def build_transitions(increments, n_states=N_STATES, period_days=PERIOD_DAYS):
     sample_paths = []
 
     for row in selected.itertuples(index=False):
-        daily_damage = np.asarray(row.daily_damage, dtype=float)
+        end_damage = (1 - row.soh_to if has_daily_paths
+                      else row.damage + row.loss)
+        daily_damage = np.asarray(
+            row.daily_damage if has_daily_paths else
+            np.linspace(row.damage, end_damage, period_days + 1), dtype=float)
         if (daily_damage.shape != (period_days + 1,) or
                 not np.all(np.isfinite(daily_damage)) or
                 np.any(np.diff(daily_damage) < -1e-10) or
                 not np.isclose(daily_damage[0], row.damage, atol=1e-10) or
-                not np.isclose(daily_damage[-1], 1 - row.soh_to, atol=1e-10)):
+                not np.isclose(daily_damage[-1], end_damage, atol=1e-10)):
             raise ValueError("Inconsistent daily damage path")
-        action = int(np.flatnonzero(np.isclose(ACTIONS, row.action))[0])
+        action = int(np.flatnonzero(np.isclose(actions, row.action))[0])
         for state, source_weight in node_weights(row.damage, grid):
             if source_weight <= 0:
                 continue
             observations[state, action] += 1
             cells[state][action].add(row.cell)
-            destination = min(grid[state] + row.loss, D_MAX)
+            destination = min(grid[state] + row.loss, d_max)
             for next_state, destination_weight in node_weights(destination, grid):
                 counts[state, action, next_state] += source_weight * destination_weight
 
             # Shift this same path to the projected source node. Its last
             # damage then agrees with the endpoint used in P, including EOL.
-            path = np.minimum(D_MAX, grid[state] + daily_damage - daily_damage[0])
+            path = np.minimum(d_max, grid[state] + daily_damage - daily_damage[0])
             sample_states.append(state)
             sample_actions.append(action)
             sample_weights.append(source_weight)
@@ -256,7 +273,7 @@ def build_transitions(increments, n_states=N_STATES, period_days=PERIOD_DAYS):
 
     coverage = []
     for state, damage in enumerate(grid):
-        for action, dod in enumerate(ACTIONS):
+        for action, dod in enumerate(actions):
             if state == n_states - 1:
                 status = "absorbing_eol"
             elif dod == 0:
@@ -269,14 +286,14 @@ def build_transitions(increments, n_states=N_STATES, period_days=PERIOD_DAYS):
                              "cells": len(cells[state][action]),
                              "histogram_weight": mass[state, action], "status": status})
     return {"P": probabilities, "counts": counts, "grid": grid,
-            "actions": ACTIONS.copy(), "valid": valid,
+            "actions": actions.copy(), "valid": valid,
             "empirical_support": supported, "coverage": pd.DataFrame(coverage),
             "selected_observations": len(selected),
             "sample_states": sample_states, "sample_actions": sample_actions,
             "sample_weights": sample_weights, "sample_paths": sample_paths}
 
 
-def save_transitions(result, folder, period_days=PERIOD_DAYS):
+def save_transitions(result, folder, period_days=PERIOD_DAYS, settings=None):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(folder / "transitions.npz", P=result["P"],
@@ -287,7 +304,13 @@ def save_transitions(result, folder, period_days=PERIOD_DAYS):
                         sample_actions=result["sample_actions"],
                         sample_weights=result["sample_weights"],
                         sample_paths=result["sample_paths"],
-                        period_days=period_days)
+                        period_days=period_days,
+                        curve_noise_fraction=result.get("curve_noise_fraction", 0.0),
+                        curve_noise_seed=result.get("curve_noise_seed", -1),
+                        curve_noise_rms=result.get("curve_noise_rms", 0.0),
+                        curve_fit_method=result.get("curve_fit_method", "none"),
+                        cell_curve_method=result.get("cell_curve_method", "none"),
+                        reward_paths_match_P=result.get("reward_paths_match_P", False))
     result["coverage"].to_csv(folder / "coverage.csv", index=False)
     states, actions, destinations = np.where(np.nan_to_num(result["P"], nan=0) > 0)
     table = pd.DataFrame({
@@ -298,7 +321,7 @@ def save_transitions(result, folder, period_days=PERIOD_DAYS):
         "probability": result["P"][states, actions, destinations],
     })
     table.to_csv(folder / "transitions.csv", index=False)
-    settings = {"case": "isu_base",
+    metadata = {"case": "isu_base",
                 "input": str(ISU_FOLDER.relative_to(ROOT) / "{RPT_json.zip, Cycling_json.zip}"),
                 "rpt_reference": RPT_REFERENCE,
                 "n_states": len(result["grid"]), "d_max": D_MAX,
@@ -319,7 +342,8 @@ def save_transitions(result, folder, period_days=PERIOD_DAYS):
                 "destination_above_d_max": "clipped to absorbing EOL node",
                 "missing_rows": "NaN; see valid mask and coverage.csv",
                 "assumed_rows": "identity for DoD=0; absorbing EOL; no replacement action"}
-    (folder / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    metadata.update(settings or {})
+    (folder / "settings.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
 
 def main():

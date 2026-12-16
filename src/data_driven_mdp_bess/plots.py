@@ -39,7 +39,8 @@ def shade_replacement(ax, grid, policy, actions):
         first = False
 
 
-def plot_optimal_policy(grid, actions, policy, folder, label=""):
+def plot_optimal_policy(grid, actions, policy, folder, label="",
+                       filename="optimal_policy_soh"):
     grid, actions, policy = np.asarray(grid), np.asarray(actions), np.asarray(policy)
     chosen = np.full(len(grid), np.nan)
     operating = policy < len(actions)
@@ -54,7 +55,7 @@ def plot_optimal_policy(grid, actions, policy, folder, label=""):
     ax.set_yticks(actions)
     soh_axis(ax, grid)
     ax.legend()
-    return save_figure(fig, folder, "optimal_policy_soh")
+    return save_figure(fig, folder, filename)
 
 
 def plot_optimal_value(grid, value, folder, label=""):
@@ -165,7 +166,7 @@ def plot_policy_energy_balance(trajectory, folder, seed, label="", window_weeks=
 
 
 def plot_expected_damage(weekly_p, grid, actions, policy, folder, label=""):
-    """E[d' - d] from the weekly kernel; missing rows stay as gaps."""
+    """Plot weekly expected damage, bridging only internal support gaps."""
     weekly_p = np.asarray(weekly_p)
     if weekly_p.shape != (len(grid), len(actions), len(grid)):
         raise ValueError("Expected the operating kernel without replacement")
@@ -173,6 +174,17 @@ def plot_expected_damage(weekly_p, grid, actions, policy, folder, label=""):
     expected = np.einsum("iaj,j->ia", np.nan_to_num(weekly_p, nan=0), grid) - grid[:, None]
     expected[~valid] = np.nan
     expected[-1, 1:] = np.nan  # Positive operation is unavailable at EOL.
+    # IMPERIAL has a few isolated unsupported damage states at the start of
+    # life. Interpolate those holes for a readable curve, without changing the
+    # transition tensor or extrapolating beyond the supported range.
+    for action_index in range(len(actions)):
+        supported = np.flatnonzero(np.isfinite(expected[:, action_index]))
+        if len(supported) < 2:
+            continue
+        first, last = supported[0], supported[-1]
+        inside = np.arange(first, last + 1)
+        expected[inside, action_index] = np.interp(
+            grid[inside], grid[supported], expected[supported, action_index])
     fig, ax = plt.subplots(figsize=(10, 5.5), layout="constrained")
     for a, dod in enumerate(actions):
         ax.plot(1 - grid, expected[:, a], linewidth=1.2, label=f"DoD {dod:g}")
@@ -184,5 +196,7 @@ def plot_expected_damage(weekly_p, grid, actions, policy, folder, label=""):
            title=f"Expected weekly degradation by action | {label}")
     soh_axis(ax, grid)
     ax.legend(fontsize=8, ncol=2)
-    fig.supxlabel("Gaps indicate unavailable operating rows; replacement is shaded.", fontsize=9)
+    fig.supxlabel(
+        "Internal support gaps are interpolated for display; unsupported edges are omitted. "
+        "Replacement is shaded.", fontsize=9)
     return save_figure(fig, folder, "expected_damage")

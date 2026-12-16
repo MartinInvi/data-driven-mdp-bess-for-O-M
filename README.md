@@ -103,6 +103,72 @@ Each case writes its solution and tables to
 `settings.json` records the curve, cost, breakpoints and loss fractions used.
 A summary is saved as `Output/Results/resale_comparison_n<states>.csv`.
 
+## IMPERIAL degradation transitions
+
+Run the full weekly MDP and resale-policy cases for IMPERIAL with:
+
+```powershell
+python main.py --dataset imperial
+```
+
+The IMPERIAL legacy curve fit requires SciPy (`pip install -r requirements.txt`).
+The data treatment follows the earlier `main_imperial.py`: Experiments 3 and 5
+at 40 C only (six cells), checkups rebased at the one nearest EFC=0, and EFC
+calculated as cumulative `Charge Throughput / (2 * q0)`, where `q0` is the
+first C/10 capacity. Checkups whose damage does not increase are dropped from
+each cell's fit. The remaining points are fitted by nonlinear least squares to
+`damage = a * EFC**z`; the power law is extrapolated to the 20% EOL threshold
+when measured checkups end sooner. SciPy is used for this power-law fit.
+
+The MDP actions are DoD 0 (assumed idle), measured DoD 0.15, inferred DoDs
+0.2–0.9 in steps of 0.1, measured DoD 1.0, and replacement. Intermediate
+transition distributions are mixtures of the neighboring measured DoD curve
+groups weighted linearly by action distance, matching the legacy
+`action_groups` treatment. No synthetic curve noise is added. The fitted data
+and action interpolation are used by the current weekly MDP; the legacy
+monthly MDP, salvage setup, and economic parameters are not imported. This
+keeps the ISU pipeline and the current MDP formulation unchanged while
+reproducing the old IMPERIAL data treatment.
+
+The six selected cells are split across different experiments/chemistries for
+the two measured DoDs. Thus the DoD effect is confounded with experiment, and
+the intermediate actions are interpolations, not new measurements.
+
+IMPERIAL uses the same 100-state damage grid, seven-day period, module energy,
+battery cost, demand scenarios, and weekly discount factor as the ISU run. Its
+measured DoD anchors and cell-curve fit remain dataset-specific. The constrained
+IMPERIAL policy selects only supported actions and is nondecreasing in DoD as
+damage rises, followed by a final replacement region.
+
+Processed curves, raw SoH jumps, cell summaries, weekly observations and the
+aggregate `data_profile.csv` by experiment/temperature are written to
+`Data/Processed/IMPERIAL/`. Transition tensors and coverage are
+written to `Output/Precomputed/imperial_base/`; policy results are kept in
+`Output/Results/imperial_weekly_<curve>_n<states>/` and do not overwrite ISU
+outputs.
+Each resale case also writes `global_policy_value.csv` for the unconstrained
+Bellman optimum before post-processing. IMPERIAL's `policy_value.csv` and
+`optimal_policy_soh.png`
+show an upward-monotone staircase: DoD cannot decrease as damage rises, with
+replacement at a final cutoff. ISU keeps its existing opposite monotonicity
+post-processing unchanged.
+
+To estimate how sensitive the global policy is to which IMPERIAL cells are in
+the sample, run a stratified cell bootstrap:
+
+```powershell
+python main.py --dataset imperial --bootstrap-replicates 100 --bootstrap-seed 20261215
+```
+
+Each replicate resamples whole cell curves with replacement within
+experiment-temperature strata, rebuilds transitions and rewards, and solves
+the unconstrained Bellman policy. Synthetic curve jitter is disabled in these
+replicates so the spread isolates cell-resampling variability. Per-state action
+frequencies, replicate values and replacement thresholds are saved under
+`Output/Results/imperial_bootstrap/`; the stability heatmap shows the fraction
+of replicates selecting each DoD or replacement at each SoH. This quantifies
+sample sensitivity; it does not add evidence for unmeasured DoD conditions.
+
 ## Figures
 
 All figures use English labels and are saved as PNG at 300 dpi.
@@ -113,7 +179,7 @@ All figures use English labels and are saved as PNG at 300 dpi.
 - `src/data_driven_mdp_bess/plots.py`: optimal policy, optimal value, resale,
   policy evaluation table, simulated weekly energy balance, and expected damage.
 
-`python main.py` generates six MDP figures per selected resale curve in
+`python main.py` generates seven MDP figures per selected resale curve in
 `Output/Figures/ISU/base/MDP/weekly_<curve>_n<states>/`. The resale figure uses
 the saved reward input vector. The energy balance uses daily service summed
 within each week; unmet demand and surplus are not netted across days.
@@ -123,3 +189,6 @@ as gaps, and marks the policy's replacement regions separately.
 Demand figures remain in `Output/Figures/Demand/`. The transition views and
 `data_coverage.png` are saved in `Output/Figures/ISU/base/Transitions/`.
 Coverage shows weighted weekly observations, not a count of independent cells.
+For `python main.py --dataset imperial`, transition figures are saved in
+`Output/Figures/IMPERIAL/Transitions/` and policy figures in
+`Output/Figures/IMPERIAL/MDP/`; the shared demand figures are not regenerated.

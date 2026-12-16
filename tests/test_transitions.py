@@ -64,6 +64,20 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(result["selected_observations"], 1)
         self.assertAlmostEqual(result["counts"].sum(), 1)
 
+    def test_custom_actions_and_damage_range(self):
+        data = pd.DataFrame([sample(0.025, 0.01, group="E3_10C", dod=0.15)])
+        result = build_transitions(
+            data,
+            n_states=5,
+            actions=np.array([0.0, 0.15, 1.0]),
+            group_to_action={"E3_10C": 0.15},
+            d_max=0.1,
+        )
+        self.assertEqual(result["P"].shape, (5, 3, 5))
+        np.testing.assert_allclose(result["actions"], [0.0, 0.15, 1.0])
+        self.assertAlmostEqual(result["grid"][-1], 0.1)
+        self.assertAlmostEqual(result["counts"][:, 1].sum(), 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

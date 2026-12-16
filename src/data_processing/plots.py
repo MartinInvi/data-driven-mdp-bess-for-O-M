@@ -77,7 +77,7 @@ def plot_demand(samples, folder, seed):
     return paths
 
 
-def plot_coverage(grid, actions, counts, folder):
+def plot_coverage(grid, actions, counts, folder, label="ISU base"):
     """Show projected observation weight, not raw cell counts or probabilities."""
     mass = np.asarray(counts).sum(axis=2)[:, 1:].T
     masked = np.ma.masked_where(mass <= 0, mass)
@@ -91,11 +91,14 @@ def plot_coverage(grid, actions, counts, folder):
                       vmin=0, vmax=max(float(mass.max()), 1))
     ax.set_yticks(np.arange(len(actions) - 1), [f"{dod:g}" for dod in actions[1:]])
     ax.set(xlabel="Initial damage d", ylabel="Applied DoD", xlim=(grid[0], grid[-1]),
-           title="ISU base: coverage of projected weekly observations")
+            title=f"{label}: coverage of projected weekly observations")
     top = ax.secondary_xaxis("top", functions=(lambda x: 1 - x, lambda x: 1 - x))
     top.set_xlabel("State of health (SoH)")
     fig.colorbar(image, ax=ax, label="Total observation weight")
-    fig.supxlabel("Gray: zero empirical weight | DoD 0 and absorbing EOL are model assumptions.", fontsize=9)
+    note = "Gray: zero weight | DoD 0 and absorbing EOL are assumptions."
+    if "imperial" in label.lower():
+        note += " Intermediate DoDs are isotonic interpolations, not measured actions."
+    fig.supxlabel(note, fontsize=9)
     return save_figure(fig, folder, "data_coverage")
 
 
@@ -114,7 +117,7 @@ def transition_limits(current, rows, grid):
 
 
 def plot_transition_views(p, grid, actions, folder, period_days=7,
-                          states=(0.0, 0.10, 0.17)):
+                          states=(0.0, 0.10, 0.17), label="ISU base"):
     """PMFs, heatmaps and bubbles for P[state, action, next_state].
 
     All views show the same exact tensor rows and a common probability scale.
@@ -127,7 +130,7 @@ def plot_transition_views(p, grid, actions, folder, period_days=7,
         raise ValueError("Expected P[state, action, next_state]")
     selected = transition_rows(p, grid, states)
     paths = []
-    note = "Gray rows: no observations | DoD 0: assumed no degradation | ISU base"
+    note = f"Gray rows: no observations | DoD 0: assumed no degradation | {label}"
     scale = min(0.18, 0.4 * np.min(np.diff(actions)))
 
     fig, axes = plt.subplots(1, len(selected), figsize=(16.8, 6.2),
@@ -159,7 +162,7 @@ def plot_transition_views(p, grid, actions, folder, period_days=7,
         ax.tick_params(axis="x", labelrotation=30, labelsize=8)
         ax.grid(axis="x", alpha=0.15)
     axes[0, 0].set_ylabel("Applied DoD (stems above each baseline)")
-    fig.suptitle(f"ISU base: {period_days:g}-day transition PMFs\n"
+    fig.suptitle(f"{label}: {period_days:g}-day transition PMFs\n"
                  f"Common stem height = {scale:g} x probability", fontsize=13)
     fig.supxlabel(note, fontsize=9)
     paths.append(save_figure(fig, folder, "transition_pmf"))
@@ -182,7 +185,7 @@ def plot_transition_views(p, grid, actions, folder, period_days=7,
         ax.set_yticks(np.arange(len(actions)), [f"{dod:g}" for dod in actions])
     axes[0, 0].set_ylabel("Applied DoD")
     fig.colorbar(im, ax=axes.ravel().tolist(), label="Transition probability", shrink=0.9)
-    fig.suptitle(f"ISU base: {period_days:g}-day transition heatmaps", fontsize=13)
+    fig.suptitle(f"{label}: {period_days:g}-day transition heatmaps", fontsize=13)
     fig.supxlabel(note, fontsize=9)
     paths.append(save_figure(fig, folder, "transition_heatmap"))
 
@@ -207,7 +210,7 @@ def plot_transition_views(p, grid, actions, folder, period_days=7,
         ax.set_axisbelow(True)
     axes[0, 0].set_ylabel("Applied DoD")
     fig.colorbar(dots, ax=axes.ravel().tolist(), label="Transition probability", shrink=0.9)
-    fig.suptitle(f"ISU base: {period_days:g}-day transition bubbles\n"
+    fig.suptitle(f"{label}: {period_days:g}-day transition bubbles\n"
                  "Bubble area and color show probability", fontsize=13)
     fig.supxlabel(note, fontsize=9)
     paths.append(save_figure(fig, folder, "transition_bubbles"))

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from itertools import combinations
+
 import numpy as np
 
 
@@ -111,19 +113,23 @@ def solve_policy_iteration(p: np.ndarray, reward: np.ndarray,
     raise RuntimeError("Policy iteration did not converge")
 
 
-def best_monotone_policy(p, reward, gamma, policy):
-    """Best policy whose DoD never rises as SoH falls, with the (up to three) DoD used by the free optimum.
+def _best_three_level_policy(p, reward, gamma, policy):
+    """Best monotone policy using up to three DoDs from the free optimum.
 
-    Tries every cut t1 <= t2 <= R: highest DoD on [0, t1), middle DoD on [t1, t2), lowest DoD on
-    [t2, R) and replacement from R on. Operating never lowers the damage, so V(i) = a(i) + b(i) V(0)
-    is filled backward without linear solves; b(i) is the discounted chance of restarting at d = 0.
+    Tries every combination of up to three used DoDs and every pair of damage
+    thresholds. Operating never lowers damage, so values are filled backward
+    without linear solves; b(i) is the discounted chance of restarting at d=0.
     """
     n, replace = len(policy), p.shape[1] - 1
     sold = np.flatnonzero(policy == replace)
     levels = sorted(set(policy[:sold[0] if len(sold) else n]), reverse=True)
     if not levels:                                    # the free optimum replaces a new battery
         return policy.copy()
-    high, mid, low = levels + levels[-1:] * (3 - len(levels))
+    level_sets = set()
+    for size in range(1, min(3, len(levels)) + 1):
+        for selected in combinations(levels, size):
+            ordered = tuple(sorted(selected, reverse=True))
+            level_sets.add(ordered + (ordered[-1],) * (3 - size))
 
     def backward(a, b, action, top):
         """a, b on [0, top) with `action`, given a, b from top on."""
@@ -132,31 +138,119 @@ def best_monotone_policy(p, reward, gamma, policy):
             a[i] = (reward[i, action] + gamma * (row[i + 1:] * a[i + 1:]).sum()) / stay
             b[i] = gamma * (row[i + 1:] * b[i + 1:]).sum() / stay
 
-    # Discounted weeks in each state from d = 0 with the highest DoD, the reward gathered before t1
-    # and where the chain first enters the states >= t1 (row t1; row 0 is d = 0 itself).
-    w = np.zeros(n - 1)
-    for j in range(n - 1):
-        w[j] = (float(j == 0) + gamma * (w[:j] * p[:j, high, j]).sum()) / (1 - gamma * p[j, high, j])
-    before = np.concatenate(([0.0], np.cumsum(w * reward[:n - 1, high])))
-    enter = np.triu(np.vstack((np.eye(n)[0], gamma * np.cumsum(w[:, None] * p[:n - 1, high], axis=0))))
+    best_policy, best_value = None, -np.inf
+    for high, mid, low in sorted(level_sets, reverse=True):
+        w = np.zeros(n - 1)
+        for j in range(n - 1):
+            w[j] = (float(j == 0) + gamma * (w[:j] * p[:j, high, j]).sum()) / (1 - gamma * p[j, high, j])
+        before = np.concatenate(([0.0], np.cumsum(w * reward[:n - 1, high])))
+        enter = np.triu(np.vstack((np.eye(n)[0], gamma * np.cumsum(w[:, None] * p[:n - 1, high], axis=0))))
 
-    best, best_value = None, -np.inf
-    for cut_r in range(1, n):
-        low_a, low_b = np.zeros(n), np.zeros(n)
-        low_a[cut_r:], low_b[cut_r:] = reward[cut_r:, replace], gamma
-        backward(low_a, low_b, low, cut_r)
-        for cut_2 in range(cut_r + 1):
-            a, b = low_a.copy(), low_b.copy()
-            backward(a, b, mid, cut_2)
-            rows = enter[:cut_2 + 1]
-            value = (before[:cut_2 + 1] + (rows * a).sum(axis=1)) / (1 - (rows * b).sum(axis=1))
-            cut_1 = int(np.argmax(value))
-            if value[cut_1] > best_value:
-                best, best_value = (cut_1, cut_2, cut_r), value[cut_1]
-    cut_1, cut_2, cut_r = best
-    monotone = np.full(n, replace)
-    monotone[:cut_1], monotone[cut_1:cut_2], monotone[cut_2:cut_r] = high, mid, low
-    return monotone
+        for cut_r in range(1, n):
+            low_a, low_b = np.zeros(n), np.zeros(n)
+            low_a[cut_r:], low_b[cut_r:] = reward[cut_r:, replace], gamma
+            backward(low_a, low_b, low, cut_r)
+            for cut_2 in range(cut_r + 1):
+                a, b = low_a.copy(), low_b.copy()
+                backward(a, b, mid, cut_2)
+                rows = enter[:cut_2 + 1]
+                values = (before[:cut_2 + 1] + (rows * a).sum(axis=1)) / (1 - (rows * b).sum(axis=1))
+                cut_1 = int(np.argmax(values))
+                if values[cut_1] > best_value:
+                    best_value = values[cut_1]
+                    best_policy = np.full(n, replace)
+                    best_policy[:cut_1] = high
+                    best_policy[cut_1:cut_2] = mid
+                    best_policy[cut_2:cut_r] = low
+    return best_policy
+
+
+def _evaluate_monotone_policy_fast(p, reward, policy, gamma):
+    n_states = len(policy)
+    intercept = np.zeros(n_states)
+    restart = np.zeros(n_states)
+    for state in range(n_states - 1, -1, -1):
+        row = p[state, policy[state]]
+        denominator = 1 - gamma * row[state]
+        intercept[state] = (
+            reward[state, policy[state]]
+            + gamma * (row[state + 1:] @ intercept[state + 1:])
+        ) / denominator
+        restart[state] = gamma * (
+            (row[0] if state > 0 else 0.0)
+            + row[state + 1:] @ restart[state + 1:]
+        ) / denominator
+    value_at_new = intercept[0] / (1 - restart[0])
+    return intercept + restart * value_at_new
+
+
+def best_monotone_policy(p, reward, gamma, policy):
+    """Improve a monotone policy using every available DoD and a replacement cutoff.
+
+    Dynamic programming chooses a nonincreasing DoD sequence for each candidate
+    replacement threshold. Exact policy values select among those candidates and
+    the existing three-level threshold search.
+    """
+    p = np.asarray(p, dtype=float)
+    reward = np.asarray(reward, dtype=float)
+    policy = np.asarray(policy, dtype=int)
+    feasible = _feasible(p, reward)
+    n_states, n_actions = p.shape[0], p.shape[1] - 1
+    replacement = n_actions
+
+    best = _best_three_level_policy(p, reward, gamma, policy)
+    best_value = _evaluate_monotone_policy_fast(p, reward, best, gamma)
+    reference_value = evaluate_policy(p, reward, policy, gamma)
+
+    for _ in range(12):
+        continuation = gamma * np.einsum("iaj,j->ia", p, reference_value)
+        q_value = np.where(feasible, reward + continuation, -np.inf)
+        improved = best.copy()
+        improved_value = best_value
+
+        for replace_from in range(n_states):
+            candidate = np.full(n_states, replacement, dtype=int)
+            if replace_from == 0:
+                candidate_value = _evaluate_monotone_policy_fast(
+                    p, reward, candidate, gamma)
+                if candidate_value[0] > improved_value[0] + 1e-9:
+                    improved, improved_value = candidate, candidate_value
+                continue
+
+            scores = np.full((replace_from, n_actions), -np.inf)
+            next_action = np.full((replace_from, n_actions), -1, dtype=int)
+            last = replace_from - 1
+            scores[last] = np.where(feasible[last, :n_actions],
+                                    q_value[last, :n_actions], -np.inf)
+
+            for state in range(replace_from - 2, -1, -1):
+                prefix = np.maximum.accumulate(scores[state + 1])
+                for action in range(n_actions):
+                    if not feasible[state, action] or not np.isfinite(prefix[action]):
+                        continue
+                    next_action[state, action] = int(
+                        np.argmax(scores[state + 1, :action + 1]))
+                    scores[state, action] = q_value[state, action] + prefix[action]
+
+            if not np.isfinite(scores[0]).any():
+                continue
+            action = int(np.argmax(scores[0]))
+            for state in range(replace_from):
+                candidate[state] = action
+                if state < replace_from - 1:
+                    action = next_action[state, action]
+
+            candidate_value = _evaluate_monotone_policy_fast(
+                p, reward, candidate, gamma)
+            if candidate_value[0] > improved_value[0] + 1e-9:
+                improved, improved_value = candidate, candidate_value
+
+        if np.array_equal(improved, best):
+            break
+        best, best_value = improved, improved_value
+        reference_value = best_value
+
+    return best
 
 
 def policy_report(p: np.ndarray, reward: np.ndarray, optimal: np.ndarray,
